@@ -19021,8 +19021,7 @@ mod tests {
             header.push_record(&sq);
         }
         {
-            let mut writer = bam::Writer::from_path(&bam_path, &header, bam::Format::Bam)
-                .expect("writer creates");
+            let mut records = Vec::new();
             let mut push_pair = |name: &[u8],
                                  tid: i32,
                                  p1: i64,
@@ -19046,7 +19045,7 @@ mod tests {
                 r1.set_mpos(p2);
                 r1.set_insert_size(p2 - p1 + i64::try_from(seq2.len()).unwrap());
                 r1.set_mapq(60);
-                writer.write(&r1).unwrap();
+                records.push(r1);
 
                 let mut r2 = bam::Record::new();
                 r2.set(
@@ -19064,7 +19063,7 @@ mod tests {
                 r2.set_mpos(p1);
                 r2.set_insert_size(-(p2 - p1 + i64::try_from(seq2.len()).unwrap()));
                 r2.set_mapq(60);
-                writer.write(&r2).unwrap();
+                records.push(r2);
             };
 
             // Reads crossing split boundaries (span=120 -> splits at 120, 240, 360)
@@ -19115,7 +19114,14 @@ mod tests {
             unmapped.set_tid(-1);
             unmapped.set_pos(-1);
             unmapped.set_mapq(0);
-            writer.write(&unmapped).unwrap();
+            records.push(unmapped);
+
+            records.sort_by_key(|rec| (u32::try_from(rec.tid()).unwrap_or(u32::MAX), rec.pos()));
+            let mut writer = bam::Writer::from_path(&bam_path, &header, bam::Format::Bam)
+                .expect("writer creates");
+            for rec in &records {
+                writer.write(rec).unwrap();
+            }
         }
         index::build(&bam_path, None, index::Type::Bai, 1).expect("index builds");
 
