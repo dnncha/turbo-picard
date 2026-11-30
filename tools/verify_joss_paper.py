@@ -12,8 +12,8 @@ BIB = ROOT / "paper" / "paper.bib"
 CHECKLIST = ROOT / "docs" / "joss-submission.rst"
 README = ROOT / "README.md"
 WORKFLOW = ROOT / ".github" / "workflows" / "joss-paper.yml"
-ZENODO_RELEASE_VERSION = "v0.1.10"
-ZENODO_RELEASE_DOI = "10.5281/zenodo.21511256"
+ZENODO_RELEASE_VERSION = "v0.1.22"
+ZENODO_RELEASE_DOI = "10.5281/zenodo.24519043"
 
 REQUIRED_SECTIONS = [
     "Summary",
