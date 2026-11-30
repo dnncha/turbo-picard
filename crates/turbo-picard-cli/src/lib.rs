@@ -4096,6 +4096,41 @@ fn run_collectmultiplemetrics_single_pass(
     )
 }
 
+struct CmmWorkerState {
+    alignment: Option<(AlignmentSummaryCollection, Option<ContigReferenceCache>)>,
+    insert_size: Option<(InsertSizeCollection, bool)>,
+    base_distribution: Option<(BaseDistributionByCycleSummary, bool, bool)>,
+    quality_distribution: Option<(QualityScoreDistributionSummary, bool, bool, bool)>,
+    mean_quality: Option<(MeanQualityByCycleSummary, bool, bool)>,
+    quality_yield: Option<(QualityYieldSummary, bool, bool, bool)>,
+    gc_bias: Option<(GcBiasMetricsSummary, usize)>,
+    wgs: Option<wgs_metrics::WgsCollector>,
+    wgs_counts: Vec<wgs_metrics::WgsCounts>,
+    wgs_active_region: bool,
+    wgs_cap_reached: bool,
+}
+
+impl CmmWorkerState {
+    fn flush_wgs(&mut self) {
+        if self.wgs_active_region
+            && let Some(wgs) = self.wgs.as_mut()
+        {
+            self.wgs_cap_reached |= wgs.take_accumulation_cap_reached();
+            self.wgs_counts.push(wgs.drain_counts());
+            self.wgs_active_region = false;
+        }
+    }
+
+    fn clear_caches(&mut self) {
+        if let Some((_, Some(cache))) = self.alignment.as_mut() {
+            cache.clear_active();
+        }
+        if let Some((metrics, _)) = self.gc_bias.as_mut() {
+            metrics.clear_active();
+        }
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "single-pass runner exposes parallel config to unit tests without altering callers"
@@ -4412,40 +4447,6 @@ fn run_collectmultiplemetrics_single_pass_with_config(
     {
         let probe_header = probe.header().clone();
         drop(probe);
-        struct CmmWorkerState {
-            alignment: Option<(AlignmentSummaryCollection, Option<ContigReferenceCache>)>,
-            insert_size: Option<(InsertSizeCollection, bool)>,
-            base_distribution: Option<(BaseDistributionByCycleSummary, bool, bool)>,
-            quality_distribution: Option<(QualityScoreDistributionSummary, bool, bool, bool)>,
-            mean_quality: Option<(MeanQualityByCycleSummary, bool, bool)>,
-            quality_yield: Option<(QualityYieldSummary, bool, bool, bool)>,
-            gc_bias: Option<(GcBiasMetricsSummary, usize)>,
-            wgs: Option<wgs_metrics::WgsCollector>,
-            wgs_counts: Vec<wgs_metrics::WgsCounts>,
-            wgs_active_region: bool,
-            wgs_cap_reached: bool,
-        }
-
-        impl CmmWorkerState {
-            fn flush_wgs(&mut self) {
-                if self.wgs_active_region
-                    && let Some(wgs) = self.wgs.as_mut()
-                {
-                    self.wgs_cap_reached |= wgs.take_accumulation_cap_reached();
-                    self.wgs_counts.push(wgs.drain_counts());
-                    self.wgs_active_region = false;
-                }
-            }
-
-            fn clear_caches(&mut self) {
-                if let Some((_, Some(cache))) = self.alignment.as_mut() {
-                    cache.clear_active();
-                }
-                if let Some((metrics, _)) = self.gc_bias.as_mut() {
-                    metrics.clear_active();
-                }
-            }
-        }
 
         let read_groups = if need_rg {
             insert_size_read_groups_from_header(&String::from_utf8_lossy(probe_header.as_bytes()))
@@ -18963,7 +18964,7 @@ mod tests {
         let mut shared_summary = expected.clone_empty();
         shared_summary.preloaded = None;
         shared_summary.with_shared_cache(Arc::new(SharedContigReferenceCache::new(ref_str, 1)));
-        assert!(shared_summary.active_sequence.is_empty());
+        assert_eq!(shared_summary.active_sequence, [] as [u8; 0]);
 
         let mut record = bam::Record::new();
         record.set(
@@ -18983,7 +18984,7 @@ mod tests {
             .observe(&record, &targets, 4)
             .expect("shared observes");
 
-        assert!(shared_summary.active_sequence.is_empty());
+        assert_eq!(shared_summary.active_sequence, [] as [u8; 0]);
         assert_eq!(shared_summary.errors_by_gc, expected.errors_by_gc);
         assert_eq!(
             shared_summary.detail_text(4, 0.0),
@@ -19014,7 +19015,7 @@ mod tests {
         let bam_path = dir.path().join("input.bam");
         let mut header = bam::Header::new();
         for (name, len) in [("chr1", 400_usize), ("chr2", 240_usize)] {
-            let mut sq = bam::header::HeaderRecord::new(b"SQ");
+            let mut sq = HeaderRecord::new(b"SQ");
             sq.push_tag(b"SN", name);
             sq.push_tag(b"LN", len);
             header.push_record(&sq);
@@ -19116,7 +19117,7 @@ mod tests {
             unmapped.set_mapq(0);
             writer.write(&unmapped).unwrap();
         }
-        bam::index::build(&bam_path, None, bam::index::Type::Bai, 1).expect("index builds");
+        index::build(&bam_path, None, index::Type::Bai, 1).expect("index builds");
 
         let programs = vec![
             "CollectAlignmentSummaryMetrics".to_string(),
