@@ -45,6 +45,8 @@ machine-readable matrix below for the exact accelerated versus delegated split.
    turbo-picard explain --format json MarkDuplicates I=input.bam O=marked.bam M=metrics.txt
    turbo-picard trial MarkDuplicates I=input.bam O=marked.bam M=metrics.txt
    turbo-picard trial --json SortSam I=input.bam O=coordinate.bam SORT_ORDER=coordinate
+   turbo-picard verify SortSam I=input.bam O=coordinate.bam SORT_ORDER=coordinate
+   turbo-picard verify --shareable-report MarkDuplicates I=input.bam O=marked.bam M=metrics.txt
 
 Use the text ``explain`` output for interactive checks. Use ``--json`` when a
 workflow wrapper, CI check, or platform module needs to read ``schema_version``,
@@ -55,6 +57,12 @@ Use ``trial`` when checking whether an installed workflow is a good first
 candidate for side-by-side evaluation. Text output gives copyable Picard and
 ``turbo-picard`` commands plus comparison and evidence targets. JSON output
 keeps the same contract for workflow-manager or CI checks.
+
+Use ``verify`` to execute ``turbo-picard`` (with
+``TURBO_PICARD_REQUIRE_NATIVE=1``) side by side against upstream Picard inside
+isolated temporary directories without writing to workspace output paths. Use
+``--json`` for machine-readable parity verdicts or ``--shareable-report`` for a
+redacted Markdown issue summary.
 
 Metrics and repair examples
 ---------------------------
@@ -102,13 +110,14 @@ Machine-readable coverage
 The canonical command matrix lives in ``docs/command-matrix.yml``. It records
 the current status, parity script, native scope, and fallback scope for each
 Picard 3.4.0 command plus turbo-only utilities such as
-``AccelerationStatus``, ``doctor``, ``explain``, ``mcp``, and ``trial``.
+``AccelerationStatus``, ``doctor``, ``explain``, ``mcp``, ``trial``, and
+``verify``.
 The ``capabilities`` utility combines that matrix with the checked-in benchmark
 evidence in one schema-versioned response for coding agents and CI policies.
 
 Current matrix status summary:
 
-* ``41 accelerated`` commands with native or partial-native Rust implementations
+* ``42 accelerated`` commands with native or partial-native Rust implementations
 * ``86 delegated`` Picard 3.4.0 commands forwarded to upstream Picard
 
 Accelerated command status:
@@ -145,6 +154,7 @@ Accelerated command status:
 * ``explain``: ``native``
 * ``mcp``: ``native``
 * ``trial``: ``native``
+* ``verify``: ``native``
 * ``CreateSequenceDictionary``: ``native``
 * ``FastqToSam``: ``partial-native``
 * ``GatherVcfs``: ``partial-native``

@@ -301,6 +301,13 @@ targeted comparison output:
 
    turbo-picard trial --json MarkDuplicates I=input.bam O=turbo.bam M=turbo.metrics.txt
 
+To run an automated side-by-side comparison directly in isolated temporary
+directories (without touching workspace output files), use ``turbo-picard verify``:
+
+.. code-block:: bash
+
+   turbo-picard verify --shareable-report MarkDuplicates I=input.bam O=turbo.bam M=turbo.metrics.txt
+
 Share a trial result
 --------------------
 

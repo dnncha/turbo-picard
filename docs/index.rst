@@ -1,7 +1,7 @@
 Turbo Picard
 ============
 
-Native Rust implementations of **35 Picard commands** and 6 Turbo Picard utilities with familiar CLI names,
+Native Rust implementations of **35 Picard commands** and 7 Turbo Picard utilities with familiar CLI names,
 ``KEY=VALUE`` options, and Picard-checked outputs—plus transparent upstream
 Picard fallback for the remaining 86 commands.
 

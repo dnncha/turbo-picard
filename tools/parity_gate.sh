@@ -11,6 +11,7 @@ export TURBO_PICARD_CONDA_PREFIX
 ./tools/verify_basic_explain_parity.sh
 ./tools/verify_basic_mcp_parity.sh
 ./tools/verify_basic_trial_parity.sh
+./tools/verify_basic_verify_parity.sh
 
 export TURBO_PICARD_REQUIRE_NATIVE=1
 ./tools/verify_basic_cram_parity.sh

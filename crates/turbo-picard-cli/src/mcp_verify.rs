@@ -18,23 +18,31 @@ use turbo_picard_core::picard_args::{ParsedPicardArg, parse_picard_args_for_comm
 
 pub(crate) fn verify_tool(arguments: &Map<String, Value>) -> Result<(Value, bool), CommandError> {
     let command = required_command(arguments)?;
-    if REPORT_SUBCOMMANDS.contains(&command.as_str()) {
-        return Err(format!("{command} is a report; call its own tool instead of verify").into());
-    }
-    if crate::command_matrix_entry(&command).is_none()
-        && !crate::is_picard_reference_command(&command)
-    {
-        return Err(CommandError::unsupported_command(&command));
-    }
     let args = args_field(arguments)?;
-    let parsed = parse_picard_args_for_command(&command, &args)
-        .map_err(|error| CommandError::Failed(error.to_string()))?;
     let cwd = match string_field(arguments, "cwd")? {
         Some(cwd) => PathBuf::from(cwd),
         None => {
             env::current_dir().map_err(|error| format!("cannot read working directory: {error}"))?
         }
     };
+    run_verify_report(&command, &args, &cwd)
+}
+
+pub(crate) fn run_verify_report(
+    command: &str,
+    args: &[String],
+    cwd: &Path,
+) -> Result<(Value, bool), CommandError> {
+    if REPORT_SUBCOMMANDS.contains(&command) {
+        return Err(format!("{command} is a report; call its own tool instead of verify").into());
+    }
+    if crate::command_matrix_entry(command).is_none()
+        && !crate::is_picard_reference_command(command)
+    {
+        return Err(CommandError::unsupported_command(command));
+    }
+    let parsed = parse_picard_args_for_command(command, args)
+        .map_err(|error| CommandError::Failed(error.to_string()))?;
     if !cwd.is_dir() {
         return Err(format!("cwd is not a directory: {}", cwd.display()).into());
     }
@@ -62,14 +70,14 @@ pub(crate) fn verify_tool(arguments: &Map<String, Value>) -> Result<(Value, bool
         .map_err(|error| format!("failed to create picard temp dir: {error}"))?;
 
     let (turbo_args, picard_args) =
-        build_isolated_invocations(&command, &parsed, &turbo_dir, &picard_dir)?;
+        build_isolated_invocations(command, &parsed, &turbo_dir, &picard_dir)?;
 
     let turbo_started = Instant::now();
-    let turbo_captured = run_self(&turbo_args, Some(&cwd), true)?;
+    let turbo_captured = run_self(&turbo_args, Some(cwd), true)?;
     let turbo_elapsed = turbo_started.elapsed();
 
     let picard_started = Instant::now();
-    let picard_captured = run_upstream_captured(&upstream, &picard_args, &cwd)?;
+    let picard_captured = run_upstream_captured(&upstream, &picard_args, cwd)?;
     let picard_elapsed = picard_started.elapsed();
 
     let turbo_ms = u64::try_from(turbo_elapsed.as_millis()).unwrap_or(u64::MAX);
@@ -110,7 +118,7 @@ pub(crate) fn verify_tool(arguments: &Map<String, Value>) -> Result<(Value, bool
         return Ok((report, true));
     }
 
-    let reference = resolved_reference(&parsed, &cwd);
+    let reference = resolved_reference(&parsed, cwd);
     let outputs = compare_output_directories(
         &turbo_dir,
         &picard_dir,
@@ -834,6 +842,160 @@ fn indexed_contig_counts(bam_path: &Path, bai_path: &Path) -> Result<Vec<(String
         ));
     }
     Ok(counts)
+}
+
+pub(crate) fn format_verify_human(report: &Value) -> String {
+    let command = report["command"].as_str().unwrap_or("unknown");
+    let verdict = report["verdict"].as_str().unwrap_or("unknown");
+    let mut lines = vec![format!("command={command}"), format!("verdict={verdict}")];
+
+    if verdict == "unavailable" {
+        lines.push(format!(
+            "fallback_ready={}",
+            report["fallback_ready"].as_bool().unwrap_or(false)
+        ));
+        if let Some(hint) = report["fallback_install_hint"].as_str() {
+            lines.push(format!("fallback_install_hint={hint}"));
+        }
+        return lines.join("\n");
+    }
+
+    if let Some(require_native) = report["require_native"].as_bool() {
+        lines.push(format!("require_native={require_native}"));
+    }
+    if let Some(code) = report["turbo"]["exit_code"].as_i64() {
+        lines.push(format!("turbo_exit_code={code}"));
+    }
+    if let Some(wall) = report["turbo"]["wall_ms"].as_u64() {
+        lines.push(format!("turbo_wall_ms={wall}"));
+    }
+    if let Some(code) = report["picard"]["exit_code"].as_i64() {
+        lines.push(format!("picard_exit_code={code}"));
+    }
+    if let Some(wall) = report["picard"]["wall_ms"].as_u64() {
+        lines.push(format!("picard_wall_ms={wall}"));
+    }
+    if let Some(speedup) = report["speedup"].as_f64() {
+        lines.push(format!("speedup={speedup:.2}x"));
+    }
+
+    if let Some(outputs) = report["outputs"].as_array() {
+        for output in outputs {
+            let path = output["path"].as_str().unwrap_or("unknown");
+            let kind = output["kind"].as_str().unwrap_or("unknown");
+            let matched = output["matched"].as_bool().unwrap_or(false);
+            let detail = output["detail"].as_str().unwrap_or("");
+            let records = output["records_compared"]
+                .as_u64()
+                .map_or_else(String::new, |count| format!(" records_compared={count}"));
+            lines.push(format!(
+                "output={path} kind={kind} matched={matched}{records} detail={detail}"
+            ));
+        }
+    }
+
+    if verdict != "pass" && verdict != "mismatch" {
+        if let Some(tail_text) = report["turbo"]["stderr_tail"].as_str()
+            && !tail_text.trim().is_empty()
+        {
+            lines.push(format!("turbo_stderr_tail={}", tail_text.trim()));
+        }
+        if let Some(tail_text) = report["picard"]["stderr_tail"].as_str()
+            && !tail_text.trim().is_empty()
+        {
+            lines.push(format!("picard_stderr_tail={}", tail_text.trim()));
+        }
+    }
+
+    lines.join("\n")
+}
+
+fn sanitize_shareable_relpath(raw: &str) -> String {
+    let mut parts = Vec::new();
+    for component in Path::new(raw).components() {
+        if let Component::Normal(part) = component {
+            parts.push(part.to_string_lossy().into_owned());
+        }
+    }
+    if parts.is_empty() {
+        "output".to_string()
+    } else {
+        parts.join("/")
+    }
+}
+
+fn escape_markdown_cell(text: &str) -> String {
+    text.replace('|', "\\|").replace(['\n', '\r'], " ")
+}
+
+pub(crate) fn format_verify_shareable_markdown(report: &Value) -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    let os = env::consts::OS;
+    let arch = env::consts::ARCH;
+    let command = escape_markdown_cell(report["command"].as_str().unwrap_or("unknown"));
+    let verdict = escape_markdown_cell(report["verdict"].as_str().unwrap_or("unknown"));
+
+    let mut lines = vec![
+        "# turbo-picard verify report".to_string(),
+        String::new(),
+        format!("- **turbo-picard**: `{version}` ({os}/{arch})"),
+        format!("- **command**: `{command}`"),
+        format!("- **verdict**: `{verdict}`"),
+    ];
+
+    if report["verdict"].as_str() == Some("unavailable") {
+        lines.push("- **upstream_picard**: unavailable (`TURBO_PICARD_FALLBACK_COMMAND` unset and upstream Picard not found on PATH)".to_string());
+    } else {
+        let turbo_exit = report["turbo"]["exit_code"]
+            .as_i64()
+            .map_or_else(|| "-".to_string(), |v| v.to_string());
+        let turbo_ms = report["turbo"]["wall_ms"]
+            .as_u64()
+            .map_or_else(|| "-".to_string(), |v| format!("{v} ms"));
+        let picard_exit = report["picard"]["exit_code"]
+            .as_i64()
+            .map_or_else(|| "-".to_string(), |v| v.to_string());
+        let picard_ms = report["picard"]["wall_ms"]
+            .as_u64()
+            .map_or_else(|| "-".to_string(), |v| format!("{v} ms"));
+        let speedup = report["speedup"]
+            .as_f64()
+            .map_or_else(|| "-".to_string(), |v| format!("{v:.2}x"));
+
+        lines.push(format!(
+            "- **turbo-picard run**: exit `{turbo_exit}`, wall `{turbo_ms}`"
+        ));
+        lines.push(format!(
+            "- **upstream Picard run**: exit `{picard_exit}`, wall `{picard_ms}`"
+        ));
+        lines.push(format!("- **speedup**: `{speedup}`"));
+
+        if let Some(outputs) = report["outputs"].as_array()
+            && !outputs.is_empty()
+        {
+            lines.push(String::new());
+            lines.push("| Output | Kind | Matched | Records | Detail |".to_string());
+            lines.push("| --- | --- | --- | ---: | --- |".to_string());
+            for output in outputs {
+                let path = escape_markdown_cell(&sanitize_shareable_relpath(
+                    output["path"].as_str().unwrap_or("output"),
+                ));
+                let kind = escape_markdown_cell(output["kind"].as_str().unwrap_or("unknown"));
+                let matched = output["matched"].as_bool().unwrap_or(false);
+                let records = output["records_compared"]
+                    .as_u64()
+                    .map_or_else(|| "-".to_string(), |count| count.to_string());
+                let detail = escape_markdown_cell(output["detail"].as_str().unwrap_or(""));
+                lines.push(format!(
+                    "| `{path}` | `{kind}` | `{matched}` | {records} | {detail} |"
+                ));
+            }
+        }
+    }
+
+    lines.push(String::new());
+    lines.push("Note: local file paths, raw arguments, and stderr output are omitted.".to_string());
+    lines.join("\n")
 }
 
 #[cfg(test)]

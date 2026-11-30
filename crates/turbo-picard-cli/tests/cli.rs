@@ -9347,6 +9347,165 @@ fn mergevcfs_preserves_distinct_non_id_metadata() {
     }
 }
 
+#[test]
+fn verify_help_describes_cli_options() {
+    Command::new(assert_cmd::cargo::cargo_bin!("turbo-picard"))
+        .args(["verify", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Usage:"))
+        .stdout(predicate::str::contains("--json"))
+        .stdout(predicate::str::contains("--shareable-report"));
+}
+
+#[test]
+fn verify_reports_unavailable_and_rejects_report_subcommands() {
+    let dir = tempfile::tempdir().expect("tempdir exists");
+    let missing_picard = dir.path().join("missing-picard");
+
+    let unavailable = Command::new(assert_cmd::cargo::cargo_bin!("turbo-picard"))
+        .args([
+            "verify",
+            "--json",
+            "SortSam",
+            "I=input.sam",
+            "O=out.sam",
+            "SORT_ORDER=queryname",
+        ])
+        .env("TURBO_PICARD_FALLBACK_COMMAND", &missing_picard)
+        .output()
+        .expect("verify runs");
+    assert_eq!(unavailable.status.code(), Some(2));
+    let report: serde_json::Value =
+        serde_json::from_slice(&unavailable.stdout).expect("valid verify json");
+    assert_eq!(report["command"], "SortSam");
+    assert_eq!(report["verdict"], "unavailable");
+    assert_eq!(report["fallback_ready"], false);
+
+    for bad_subcommand in ["doctor", "verify"] {
+        let rejected = Command::new(assert_cmd::cargo::cargo_bin!("turbo-picard"))
+            .args(["verify", bad_subcommand])
+            .output()
+            .expect("verify runs");
+        assert_eq!(rejected.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert!(stderr.contains("is a report"), "{stderr}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_cli_passes_catches_mismatch_and_redacts_shareable_report() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("tempdir exists");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/markduplicates/basic/input.sam");
+    let input_path = dir.path().join("secret_input_sample.sam");
+    fs::copy(&fixture, &input_path).expect("fixture copied");
+    let workspace_output = dir.path().join("should_not_exist.sam");
+
+    let turbo_bin = assert_cmd::cargo::cargo_bin!("turbo-picard");
+    let matching_picard = dir.path().join("mock-picard-match.sh");
+    fs::write(
+        &matching_picard,
+        format!("#!/bin/sh\nexec \"{}\" \"$@\"\n", turbo_bin.display()),
+    )
+    .expect("matching mock written");
+    fs::set_permissions(&matching_picard, fs::Permissions::from_mode(0o755)).expect("chmod ok");
+
+    let pass = Command::new(assert_cmd::cargo::cargo_bin!("turbo-picard"))
+        .current_dir(dir.path())
+        .args([
+            "verify",
+            "--json",
+            "SortSam",
+            "-I",
+            "secret_input_sample.sam",
+            "--output",
+            "should_not_exist.sam",
+            "--sort-order",
+            "queryname",
+            "--quiet",
+        ])
+        .env("TURBO_PICARD_FALLBACK_COMMAND", &matching_picard)
+        .output()
+        .expect("verify runs");
+    assert_eq!(pass.status.code(), Some(0));
+    let pass_json: serde_json::Value =
+        serde_json::from_slice(&pass.stdout).expect("valid pass json");
+    assert_eq!(pass_json["verdict"], "pass");
+    assert_eq!(pass_json["outputs"][0]["kind"], "alignment");
+    assert_eq!(pass_json["outputs"][0]["matched"], true);
+    assert!(!workspace_output.exists());
+
+    let differing_picard = dir.path().join("mock-picard-diff.sh");
+    fs::write(
+        &differing_picard,
+        "#!/bin/sh\nout=''\nfor arg in \"$@\"; do\n  case \"$arg\" in OUTPUT=*) out=\"${arg#OUTPUT=}\" ;; esac\ndone\ncp secret_input_sample.sam \"$out\"\n",
+    )
+    .expect("differing mock written");
+    fs::set_permissions(&differing_picard, fs::Permissions::from_mode(0o755)).expect("chmod ok");
+
+    let mismatch = Command::new(assert_cmd::cargo::cargo_bin!("turbo-picard"))
+        .current_dir(dir.path())
+        .args([
+            "verify",
+            "--json",
+            "SortSam",
+            "-I",
+            "secret_input_sample.sam",
+            "--output",
+            "should_not_exist.sam",
+            "--sort-order",
+            "queryname",
+            "--quiet",
+        ])
+        .env("TURBO_PICARD_FALLBACK_COMMAND", &differing_picard)
+        .output()
+        .expect("verify mismatch runs");
+    assert_eq!(mismatch.status.code(), Some(1));
+    let mismatch_json: serde_json::Value =
+        serde_json::from_slice(&mismatch.stdout).expect("valid mismatch json");
+    assert_eq!(mismatch_json["verdict"], "mismatch");
+    assert_eq!(mismatch_json["outputs"][0]["matched"], false);
+    assert!(!workspace_output.exists());
+
+    let nested_workspace_out = dir.path().join("out_dir/should_not_exist.sam");
+    let shareable = Command::new(assert_cmd::cargo::cargo_bin!("turbo-picard"))
+        .current_dir(dir.path())
+        .args([
+            "verify",
+            "--shareable-report",
+            "SortSam",
+            "-I",
+            &input_path.display().to_string(),
+            "--output",
+            &nested_workspace_out.display().to_string(),
+            "--sort-order",
+            "queryname",
+            "--quiet",
+        ])
+        .env("TURBO_PICARD_FALLBACK_COMMAND", &matching_picard)
+        .output()
+        .expect("verify shareable runs");
+    assert_eq!(shareable.status.code(), Some(0));
+    let markdown = String::from_utf8_lossy(&shareable.stdout);
+    assert!(
+        markdown.contains("# turbo-picard verify report"),
+        "{markdown}"
+    );
+    assert!(markdown.contains(env!("CARGO_PKG_VERSION")), "{markdown}");
+    assert!(markdown.contains("`SortSam`"), "{markdown}");
+    assert!(markdown.contains("`pass`"), "{markdown}");
+    assert!(
+        !markdown.contains(&dir.path().display().to_string()),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("secret_input_sample.sam"), "{markdown}");
+    assert!(!dir.path().join("out_dir").exists());
+}
+
 #[cfg(test)]
 mod support {
     use flate2::read::GzDecoder;

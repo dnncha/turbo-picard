@@ -26,13 +26,14 @@ use crate::{
     sam_error_metrics, try_run_fallback_for_native_error,
 };
 
-const UTILITY_COMMANDS: [&str; 6] = [
+const UTILITY_COMMANDS: [&str; 7] = [
     "AccelerationStatus",
     "capabilities",
     "doctor",
     "explain",
     "mcp",
     "trial",
+    "verify",
 ];
 
 const FALLBACK_WHY: &str = "No native implementation is documented; use upstream Picard or choose a native command for a speed trial.";
