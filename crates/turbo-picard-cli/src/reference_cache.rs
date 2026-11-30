@@ -4,11 +4,81 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 pub(crate) const MAX_PRELOAD_BASES: usize = 256_000_000;
 
 pub(crate) type PreloadedContigs = Arc<Vec<Option<Vec<u8>>>>;
+
+#[derive(Debug)]
+pub(crate) struct SharedContigEntry {
+    pub(crate) sequence: Vec<u8>,
+    gc_by_start: Mutex<Option<(usize, Arc<Vec<u8>>)>>,
+}
+
+impl SharedContigEntry {
+    pub(crate) fn new(sequence: Vec<u8>) -> Self {
+        Self {
+            sequence,
+            gc_by_start: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn gc_by_start(
+        &self,
+        window_size: usize,
+        build: impl FnOnce(&[u8]) -> Vec<u8>,
+    ) -> Result<Arc<Vec<u8>>, String> {
+        let mut guard = self
+            .gc_by_start
+            .lock()
+            .map_err(|_| "shared GC lookup cache lock poisoned".to_string())?;
+        if let Some((cached_window, cached)) = guard.as_ref()
+            && *cached_window == window_size
+        {
+            return Ok(Arc::clone(cached));
+        }
+        let table = Arc::new(build(&self.sequence));
+        *guard = Some((window_size, Arc::clone(&table)));
+        Ok(table)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct SharedContigReferenceCache {
+    reference_path: String,
+    slots: Vec<Mutex<Weak<SharedContigEntry>>>,
+}
+
+impl SharedContigReferenceCache {
+    pub(crate) fn new(reference_path: &str, target_count: usize) -> Self {
+        Self {
+            reference_path: reference_path.to_string(),
+            slots: (0..target_count).map(|_| Mutex::new(Weak::new())).collect(),
+        }
+    }
+
+    pub(crate) fn get_or_load(
+        &self,
+        tid_idx: usize,
+        contig: &str,
+    ) -> Result<Arc<SharedContigEntry>, String> {
+        let slot = self
+            .slots
+            .get(tid_idx)
+            .ok_or_else(|| format!("unknown target slot {tid_idx} for contig {contig}"))?;
+        let mut guard = slot
+            .lock()
+            .map_err(|_| "shared contig reference cache lock poisoned".to_string())?;
+        if let Some(entry) = guard.upgrade() {
+            return Ok(entry);
+        }
+        let sequence = load_fasta_contig_sequence(&self.reference_path, contig)?;
+        let entry = Arc::new(SharedContigEntry::new(sequence));
+        *guard = Arc::downgrade(&entry);
+        Ok(entry)
+    }
+}
 
 pub(crate) struct FastaSequence {
     pub(crate) name: String,
@@ -119,23 +189,42 @@ pub(crate) struct ContigReferenceCache {
     active_contig: Option<String>,
     active_sequence: Vec<u8>,
     preloaded: Option<PreloadedContigs>,
+    shared: Option<Arc<SharedContigReferenceCache>>,
+    active_entry: Option<Arc<SharedContigEntry>>,
 }
 
 impl ContigReferenceCache {
     pub(crate) fn new(reference_path: &str) -> Self {
-        Self::new_with_preloaded(reference_path, None)
+        Self::new_with_shared(reference_path, None, None)
     }
 
     pub(crate) fn new_with_preloaded(
         reference_path: &str,
         preloaded: Option<PreloadedContigs>,
     ) -> Self {
+        Self::new_with_shared(reference_path, preloaded, None)
+    }
+
+    pub(crate) fn new_with_shared(
+        reference_path: &str,
+        preloaded: Option<PreloadedContigs>,
+        shared: Option<Arc<SharedContigReferenceCache>>,
+    ) -> Self {
         Self {
             reference_path: reference_path.to_string(),
             active_contig: None,
             active_sequence: Vec::new(),
             preloaded,
+            shared,
+            active_entry: None,
         }
+    }
+
+    pub(crate) fn clear_active(&mut self) {
+        self.active_contig = None;
+        self.active_entry = None;
+        self.active_sequence.clear();
+        self.active_sequence.shrink_to_fit();
     }
 
     pub(crate) fn contig_sequence(
@@ -152,6 +241,19 @@ impl ContigReferenceCache {
         let contig = target_names
             .get(tid_idx)
             .ok_or_else(|| format!("{command_name} record references unknown target"))?;
+        if let Some(shared) = &self.shared {
+            if self.active_contig.as_deref() != Some(contig.as_str()) || self.active_entry.is_none()
+            {
+                let entry = shared.get_or_load(tid_idx, contig)?;
+                self.active_entry = Some(entry);
+                self.active_contig = Some(contig.clone());
+            }
+            return self
+                .active_entry
+                .as_deref()
+                .map(|entry| entry.sequence.as_slice())
+                .ok_or_else(|| "shared contig entry missing after load".to_string());
+        }
         if self.active_contig.as_deref() != Some(contig.as_str()) {
             self.active_sequence = load_fasta_contig_sequence(&self.reference_path, contig)?;
             self.active_contig = Some(contig.clone());
@@ -353,5 +455,56 @@ mod tests {
             b"TTAA"
         );
         assert!(on_demand.contig_sequence(5, &targets, "Test").is_err());
+    }
+
+    #[test]
+    fn shared_contig_cache_shares_arc_and_releases_when_workers_advance() {
+        let dir = tempfile::tempdir().unwrap();
+        let fasta = dir.path().join("ref.fa");
+        fs::write(&fasta, ">chr1\nACGTACGT\n>chr2\nTTAA\n").unwrap();
+        let fasta_str = fasta.to_str().unwrap();
+        let targets = vec!["chr1".to_string(), "chr2".to_string()];
+
+        let shared = Arc::new(SharedContigReferenceCache::new(fasta_str, targets.len()));
+        let mut worker_a =
+            ContigReferenceCache::new_with_shared(fasta_str, None, Some(Arc::clone(&shared)));
+        let mut worker_b =
+            ContigReferenceCache::new_with_shared(fasta_str, None, Some(Arc::clone(&shared)));
+
+        assert_eq!(
+            worker_a.contig_sequence(0, &targets, "Test").unwrap(),
+            b"ACGTACGT"
+        );
+        assert_eq!(
+            worker_b.contig_sequence(0, &targets, "Test").unwrap(),
+            b"ACGTACGT"
+        );
+
+        let entry_a = worker_a.active_entry.as_ref().unwrap();
+        let entry_b = worker_b.active_entry.as_ref().unwrap();
+        assert!(Arc::ptr_eq(entry_a, entry_b));
+
+        let gc_a = entry_a
+            .gc_by_start(4, |seq| vec![u8::try_from(seq.len()).unwrap()])
+            .unwrap();
+        let gc_b = entry_b
+            .gc_by_start(4, |_| panic!("should reuse cached GC table"))
+            .unwrap();
+        assert!(Arc::ptr_eq(&gc_a, &gc_b));
+        drop(gc_a);
+        drop(gc_b);
+
+        assert!(shared.slots[0].lock().unwrap().upgrade().is_some());
+
+        // Move worker A to chr2 and clear worker B: chr1 entry must drop immediately.
+        assert_eq!(
+            worker_a.contig_sequence(1, &targets, "Test").unwrap(),
+            b"TTAA"
+        );
+        worker_b.clear_active();
+        assert!(shared.slots[0].lock().unwrap().upgrade().is_none());
+
+        worker_a.clear_active();
+        assert!(shared.slots[1].lock().unwrap().upgrade().is_none());
     }
 }

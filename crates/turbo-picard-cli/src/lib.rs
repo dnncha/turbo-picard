@@ -33,9 +33,9 @@ mod wgs_metrics;
 mod wgs_regions;
 
 use reference_cache::{
-    ContigReferenceCache, MAX_PRELOAD_BASES, load_fasta_contig_sequence,
-    preload_reference_contigs_for_tids, read_fasta_sequences, read_reference_contigs,
-    reference_sequences_by_name,
+    ContigReferenceCache, MAX_PRELOAD_BASES, SharedContigEntry, SharedContigReferenceCache,
+    load_fasta_contig_sequence, preload_reference_contigs_for_tids, read_fasta_sequences,
+    read_reference_contigs, reference_sequences_by_name,
 };
 
 const PICARD_REFERENCE_COMMANDS: &str = include_str!(concat!(
@@ -3463,24 +3463,42 @@ fn run_collectalignmentsummarymetrics(args: &[String]) -> Result<(), CommandErro
             .map(|path| preload_reference_contigs_for_tids(path, &target_names))
             .transpose()?
             .flatten();
+        let shared_ref = reference
+            .as_deref()
+            .filter(|_| preloaded_ref.is_none())
+            .map(|path| Arc::new(SharedContigReferenceCache::new(path, target_names.len())));
 
-        if let Some(((mut metrics, _), _)) = bam_parallel::collect_indexed_parallel(
+        if let Some(((mut metrics, _), _)) = bam_parallel::collect_indexed_parallel_with_hooks(
             &input,
             reference.as_deref(),
             workers,
-            true,
+            bam_parallel::ContigSplit::LargeContigs {
+                span: bam_parallel::LARGE_CONTIG_SPLIT_SPAN,
+            },
             || {
                 Ok((
                     AlignmentSummaryCollection::new(accumulation),
                     reference.as_deref().map(|path| {
-                        ContigReferenceCache::new_with_preloaded(
+                        ContigReferenceCache::new_with_shared(
                             path,
                             preloaded_ref.as_ref().map(Arc::clone),
+                            shared_ref.as_ref().map(Arc::clone),
                         )
                     }),
                 ))
             },
-            |(local_metrics, local_cache), record| {
+            |(_, local_cache), job| {
+                if matches!(job, bam_parallel::FetchJob::Unmapped)
+                    && let Some(cache) = local_cache.as_mut()
+                {
+                    cache.clear_active();
+                }
+                Ok(())
+            },
+            |(local_metrics, local_cache), record, in_bounds| {
+                if !in_bounds {
+                    return Ok(());
+                }
                 let read_group = if accumulation == AlignmentAccumulation::AllReads {
                     None
                 } else {
@@ -3494,6 +3512,7 @@ fn run_collectalignmentsummarymetrics(args: &[String]) -> Result<(), CommandErro
                 local_metrics.observe(record, read_group, mismatch_bases);
                 Ok(())
             },
+            |_, _| Ok(()),
             |(acc_metrics, _), (part_metrics, _)| acc_metrics.merge_from(part_metrics),
         )? {
             metrics.finalize();
@@ -3815,13 +3834,39 @@ fn run_collectgcbiasmetrics(args: &[String]) -> Result<(), CommandError> {
             .map(|name| String::from_utf8_lossy(name).to_string())
             .collect::<Vec<_>>();
         drop(probe);
-        if let Some((metrics, _)) = bam_parallel::collect_indexed_parallel(
+        let shared_ref = template.preloaded.is_none().then(|| {
+            Arc::new(SharedContigReferenceCache::new(
+                &reference,
+                target_names.len(),
+            ))
+        });
+        if let Some((metrics, _)) = bam_parallel::collect_indexed_parallel_with_hooks(
             &input,
             Some(&reference),
             workers,
-            true,
-            || Ok(template.clone_empty()),
-            |local, record| local.observe(record, &target_names, window_size),
+            bam_parallel::ContigSplit::LargeContigs {
+                span: bam_parallel::LARGE_CONTIG_SPLIT_SPAN,
+            },
+            || {
+                let mut local = template.clone_empty();
+                if let Some(shared) = shared_ref.as_ref() {
+                    local.with_shared_cache(Arc::clone(shared));
+                }
+                Ok(local)
+            },
+            |local, job| {
+                if matches!(job, bam_parallel::FetchJob::Unmapped) {
+                    local.clear_active();
+                }
+                Ok(())
+            },
+            |local, record, in_bounds| {
+                if in_bounds {
+                    local.observe(record, &target_names, window_size)?;
+                }
+                Ok(())
+            },
+            |_, _| Ok(()),
             |acc, part| acc.merge_from(&part),
         )? {
             fs::write(
@@ -4038,6 +4083,67 @@ fn run_collectmultiplemetrics_single_pass(
     output: &str,
     file_extension: &str,
     programs: &[String],
+) -> Result<(), CommandError> {
+    run_collectmultiplemetrics_single_pass_with_config(
+        args,
+        input,
+        output,
+        file_extension,
+        programs,
+        None,
+        bam_parallel::LARGE_CONTIG_SPLIT_SPAN,
+        false,
+    )
+}
+
+struct CmmWorkerState {
+    alignment: Option<(AlignmentSummaryCollection, Option<ContigReferenceCache>)>,
+    insert_size: Option<(InsertSizeCollection, bool)>,
+    base_distribution: Option<(BaseDistributionByCycleSummary, bool, bool)>,
+    quality_distribution: Option<(QualityScoreDistributionSummary, bool, bool, bool)>,
+    mean_quality: Option<(MeanQualityByCycleSummary, bool, bool)>,
+    quality_yield: Option<(QualityYieldSummary, bool, bool, bool)>,
+    gc_bias: Option<(GcBiasMetricsSummary, usize)>,
+    wgs: Option<wgs_metrics::WgsCollector>,
+    wgs_counts: Vec<wgs_metrics::WgsCounts>,
+    wgs_active_region: bool,
+    wgs_cap_reached: bool,
+}
+
+impl CmmWorkerState {
+    fn flush_wgs(&mut self) {
+        if self.wgs_active_region
+            && let Some(wgs) = self.wgs.as_mut()
+        {
+            self.wgs_cap_reached |= wgs.take_accumulation_cap_reached();
+            self.wgs_counts.push(wgs.drain_counts());
+            self.wgs_active_region = false;
+        }
+    }
+
+    fn clear_caches(&mut self) {
+        if let Some((_, Some(cache))) = self.alignment.as_mut() {
+            cache.clear_active();
+        }
+        if let Some((metrics, _)) = self.gc_bias.as_mut() {
+            metrics.clear_active();
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "single-pass runner exposes parallel config to unit tests without altering callers"
+)]
+fn run_collectmultiplemetrics_single_pass_with_config(
+    args: &PicardArgs,
+    input: &str,
+    output: &str,
+    file_extension: &str,
+    programs: &[String],
+    workers_override: Option<usize>,
+    split_span: usize,
+    force_shared_cache: bool,
 ) -> Result<(), CommandError> {
     let stop_after = optional_u32(args, "STOP_AFTER")?.unwrap_or(0);
     let reference = optional_scalar(args, "REFERENCE_SEQUENCE")?;
@@ -4324,7 +4430,7 @@ fn run_collectmultiplemetrics_single_pass(
         }
     }
 
-    let workers = bam_parallel::parallel_workers();
+    let workers = workers_override.unwrap_or_else(bam_parallel::parallel_workers);
     let need_rg = alignment
         .as_ref()
         .is_some_and(|(m, _)| m.accumulation != AlignmentAccumulation::AllReads)
@@ -4341,108 +4447,117 @@ fn run_collectmultiplemetrics_single_pass(
     {
         let probe_header = probe.header().clone();
         drop(probe);
-        if probe_header.target_count() > 1 || wgs.is_none() {
-            struct CmmWorkerState {
-                alignment: Option<(AlignmentSummaryCollection, Option<ContigReferenceCache>)>,
-                insert_size: Option<(InsertSizeCollection, bool)>,
-                base_distribution: Option<(BaseDistributionByCycleSummary, bool, bool)>,
-                quality_distribution: Option<(QualityScoreDistributionSummary, bool, bool, bool)>,
-                mean_quality: Option<(MeanQualityByCycleSummary, bool, bool)>,
-                quality_yield: Option<(QualityYieldSummary, bool, bool, bool)>,
-                gc_bias: Option<(GcBiasMetricsSummary, usize)>,
-                wgs: Option<wgs_metrics::WgsCollector>,
-                wgs_counts: Vec<wgs_metrics::WgsCounts>,
-                wgs_active_tid: Option<i32>,
-                wgs_cap_reached: bool,
-            }
 
-            impl CmmWorkerState {
-                fn flush_wgs(&mut self) {
-                    if self.wgs_active_tid.take().is_some()
-                        && let Some(wgs) = self.wgs.as_mut()
-                    {
-                        self.wgs_cap_reached |= wgs.take_accumulation_cap_reached();
-                        self.wgs_counts.push(wgs.drain_counts());
-                    }
-                }
-            }
-
-            let read_groups = if need_rg {
-                insert_size_read_groups_from_header(&String::from_utf8_lossy(
-                    probe_header.as_bytes(),
-                ))
-            } else {
-                BTreeMap::new()
-            };
-            let target_names = probe_header
-                .target_names()
-                .iter()
-                .map(|name| String::from_utf8_lossy(name).to_string())
-                .collect::<Vec<_>>();
-            let preloaded_ref = reference
+        let read_groups = if need_rg {
+            insert_size_read_groups_from_header(&String::from_utf8_lossy(probe_header.as_bytes()))
+        } else {
+            BTreeMap::new()
+        };
+        let target_names = probe_header
+            .target_names()
+            .iter()
+            .map(|name| String::from_utf8_lossy(name).to_string())
+            .collect::<Vec<_>>();
+        let preloaded_ref = if force_shared_cache {
+            None
+        } else {
+            reference
                 .as_deref()
                 .filter(|_| alignment.is_some())
                 .map(|path| preload_reference_contigs_for_tids(path, &target_names))
                 .transpose()?
-                .flatten();
+                .flatten()
+        };
+        let shared_ref = reference
+            .as_deref()
+            .filter(|_| {
+                (alignment.is_some() || gc_bias.is_some())
+                    && (force_shared_cache || preloaded_ref.is_none())
+            })
+            .map(|path| Arc::new(SharedContigReferenceCache::new(path, target_names.len())));
 
-            let aln_acc = alignment.as_ref().map(|(m, _)| m.accumulation);
-            let isize_opts = insert_size
-                .as_ref()
-                .map(|(m, _, _, inc, ..)| (m.accumulation, *inc));
-            let bd_opts = base_distribution.as_ref().map(|(_, _, _, a, p)| (*a, *p));
-            let qd_opts = quality_distribution
-                .as_ref()
-                .map(|(_, _, _, a, p, inc)| (*a, *p, *inc));
-            let mq_opts = mean_quality.as_ref().map(|(_, _, _, a, p)| (*a, *p));
-            let qy_opts = quality_yield
-                .as_ref()
-                .map(|(_, _, uoq, isec, isup)| (*uoq, *isec, *isup));
-            let gc_template = gc_bias
-                .as_ref()
-                .map(|(m, _, _, _, ws, _)| (m.clone_empty(), *ws));
-            let wgs_template = wgs.as_ref().map(|(m, ..)| m);
+        let aln_acc = alignment.as_ref().map(|(m, _)| m.accumulation);
+        let isize_opts = insert_size
+            .as_ref()
+            .map(|(m, _, _, inc, ..)| (m.accumulation, *inc));
+        let bd_opts = base_distribution.as_ref().map(|(_, _, _, a, p)| (*a, *p));
+        let qd_opts = quality_distribution
+            .as_ref()
+            .map(|(_, _, _, a, p, inc)| (*a, *p, *inc));
+        let mq_opts = mean_quality.as_ref().map(|(_, _, _, a, p)| (*a, *p));
+        let qy_opts = quality_yield
+            .as_ref()
+            .map(|(_, _, uoq, isec, isup)| (*uoq, *isec, *isup));
+        let gc_template = gc_bias
+            .as_ref()
+            .map(|(m, _, _, _, ws, _)| (m.clone_empty(), *ws));
+        let wgs_template = wgs.as_ref().map(|(m, ..)| m);
 
-            if let Some((mut combined, _)) = bam_parallel::collect_indexed_parallel(
-                input,
-                reference.as_deref(),
-                workers,
-                wgs.is_none(),
-                || {
-                    Ok(CmmWorkerState {
-                        alignment: aln_acc.map(|acc| {
-                            (
-                                AlignmentSummaryCollection::new(acc),
-                                reference.as_deref().map(|path| {
-                                    ContigReferenceCache::new_with_preloaded(
-                                        path,
-                                        preloaded_ref.as_ref().map(Arc::clone),
-                                    )
-                                }),
-                            )
-                        }),
-                        insert_size: isize_opts
-                            .map(|(acc, inc)| (InsertSizeCollection::new(acc), inc)),
-                        base_distribution: bd_opts
-                            .map(|(a, p)| (BaseDistributionByCycleSummary::default(), a, p)),
-                        quality_distribution: qd_opts.map(|(a, p, inc)| {
-                            (QualityScoreDistributionSummary::default(), a, p, inc)
-                        }),
-                        mean_quality: mq_opts
-                            .map(|(a, p)| (MeanQualityByCycleSummary::default(), a, p)),
-                        quality_yield: qy_opts.map(|(uoq, isec, isup)| {
-                            (QualityYieldSummary::default(), uoq, isec, isup)
-                        }),
-                        gc_bias: gc_template
-                            .as_ref()
-                            .map(|(tpl, ws)| (tpl.clone_empty(), *ws)),
-                        wgs: wgs_template.map(wgs_metrics::WgsCollector::region_worker),
-                        wgs_counts: Vec::new(),
-                        wgs_active_tid: None,
-                        wgs_cap_reached: false,
-                    })
-                },
-                |state, record| {
+        if let Some((mut combined, _)) = bam_parallel::collect_indexed_parallel_with_hooks(
+            input,
+            reference.as_deref(),
+            workers,
+            bam_parallel::ContigSplit::LargeContigs { span: split_span },
+            || {
+                Ok(CmmWorkerState {
+                    alignment: aln_acc.map(|acc| {
+                        (
+                            AlignmentSummaryCollection::new(acc),
+                            reference.as_deref().map(|path| {
+                                ContigReferenceCache::new_with_shared(
+                                    path,
+                                    preloaded_ref.as_ref().map(Arc::clone),
+                                    shared_ref.as_ref().map(Arc::clone),
+                                )
+                            }),
+                        )
+                    }),
+                    insert_size: isize_opts.map(|(acc, inc)| (InsertSizeCollection::new(acc), inc)),
+                    base_distribution: bd_opts
+                        .map(|(a, p)| (BaseDistributionByCycleSummary::default(), a, p)),
+                    quality_distribution: qd_opts
+                        .map(|(a, p, inc)| (QualityScoreDistributionSummary::default(), a, p, inc)),
+                    mean_quality: mq_opts
+                        .map(|(a, p)| (MeanQualityByCycleSummary::default(), a, p)),
+                    quality_yield: qy_opts
+                        .map(|(uoq, isec, isup)| (QualityYieldSummary::default(), uoq, isec, isup)),
+                    gc_bias: gc_template.as_ref().map(|(tpl, ws)| {
+                        let mut summary = tpl.clone_empty();
+                        if force_shared_cache {
+                            summary.preloaded = None;
+                        }
+                        if summary.preloaded.is_none()
+                            && let Some(shared) = shared_ref.as_ref()
+                        {
+                            summary.with_shared_cache(Arc::clone(shared));
+                        }
+                        (summary, *ws)
+                    }),
+                    wgs: wgs_template.map(wgs_metrics::WgsCollector::region_worker),
+                    wgs_counts: Vec::new(),
+                    wgs_active_region: false,
+                    wgs_cap_reached: false,
+                })
+            },
+            |state, job| {
+                match job {
+                    bam_parallel::FetchJob::Region { start, end, .. } => {
+                        if let Some(wgs_col) = state.wgs.as_mut() {
+                            wgs_col.begin_region(
+                                usize::try_from(start).unwrap_or(0),
+                                usize::try_from(end).unwrap_or(usize::MAX),
+                            );
+                            state.wgs_active_region = true;
+                        }
+                    }
+                    bam_parallel::FetchJob::Unmapped => {
+                        state.clear_caches();
+                    }
+                }
+                Ok(())
+            },
+            |state, record, in_bounds| {
+                if in_bounds {
                     let read_group = if need_rg {
                         insert_size_read_group_ref_for_bam_record(record, &read_groups)
                     } else {
@@ -4474,111 +4589,107 @@ fn run_collectmultiplemetrics_single_pass(
                     if let Some((metrics, window_size)) = state.gc_bias.as_mut() {
                         metrics.observe(record, &target_names, *window_size)?;
                     }
-                    if let Some(wgs_col) = state.wgs.as_mut() {
-                        let tid = record.tid();
-                        if tid >= 0 && state.wgs_active_tid != Some(tid) {
-                            if state.wgs_active_tid.is_some() {
-                                state.wgs_cap_reached |= wgs_col.take_accumulation_cap_reached();
-                                state.wgs_counts.push(wgs_col.drain_counts());
-                            }
-                            wgs_col.begin_region(0, usize::MAX);
-                            state.wgs_active_tid = Some(tid);
-                        }
-                        wgs_col.observe(record, &target_names)?;
-                    }
-                    Ok(())
-                },
-                |acc, mut part| {
-                    part.flush_wgs();
-                    if let (Some((a, _)), Some((p, _))) = (acc.alignment.as_mut(), part.alignment) {
-                        a.merge_from(p);
-                    }
-                    if let (Some((a, _)), Some((p, _))) =
-                        (acc.insert_size.as_mut(), part.insert_size)
-                    {
-                        a.merge_from(p);
-                    }
-                    if let (Some((a, ..)), Some((p, ..))) = (
-                        acc.base_distribution.as_mut(),
-                        part.base_distribution.as_ref(),
-                    ) {
-                        a.merge_from(p);
-                    }
-                    if let (Some((a, ..)), Some((p, ..))) = (
-                        acc.quality_distribution.as_mut(),
-                        part.quality_distribution.as_ref(),
-                    ) {
-                        a.merge_from(p);
-                    }
-                    if let (Some((a, ..)), Some((p, ..))) =
-                        (acc.mean_quality.as_mut(), part.mean_quality.as_ref())
-                    {
-                        a.merge_from(p);
-                    }
-                    if let (Some((a, ..)), Some((p, ..))) =
-                        (acc.quality_yield.as_mut(), part.quality_yield.as_ref())
-                    {
-                        a.merge_from(p);
-                    }
-                    if let (Some((a, _)), Some((p, _))) =
-                        (acc.gc_bias.as_mut(), part.gc_bias.as_ref())
-                    {
-                        a.merge_from(p);
-                    }
-                    acc.wgs_counts.extend(part.wgs_counts);
-                    acc.wgs_cap_reached |= part.wgs_cap_reached;
-                },
-            )? {
-                combined.flush_wgs();
-                if let (Some((dst, _)), Some((src, _))) = (alignment.as_mut(), combined.alignment) {
-                    *dst = src;
                 }
-                if let (Some((dst, ..)), Some((src, _))) =
-                    (insert_size.as_mut(), combined.insert_size)
+                if state.wgs_active_region
+                    && let Some(wgs_col) = state.wgs.as_mut()
                 {
-                    *dst = src;
+                    wgs_col.observe(record, &target_names)?;
                 }
-                if let (Some((dst, ..)), Some((src, ..))) =
-                    (base_distribution.as_mut(), combined.base_distribution)
+                Ok(())
+            },
+            |state, job| {
+                if matches!(job, bam_parallel::FetchJob::Region { .. }) {
+                    state.flush_wgs();
+                }
+                Ok(())
+            },
+            |acc, mut part| {
+                part.flush_wgs();
+                if let (Some((a, _)), Some((p, _))) = (acc.alignment.as_mut(), part.alignment) {
+                    a.merge_from(p);
+                }
+                if let (Some((a, _)), Some((p, _))) = (acc.insert_size.as_mut(), part.insert_size) {
+                    a.merge_from(p);
+                }
+                if let (Some((a, ..)), Some((p, ..))) = (
+                    acc.base_distribution.as_mut(),
+                    part.base_distribution.as_ref(),
+                ) {
+                    a.merge_from(p);
+                }
+                if let (Some((a, ..)), Some((p, ..))) = (
+                    acc.quality_distribution.as_mut(),
+                    part.quality_distribution.as_ref(),
+                ) {
+                    a.merge_from(p);
+                }
+                if let (Some((a, ..)), Some((p, ..))) =
+                    (acc.mean_quality.as_mut(), part.mean_quality.as_ref())
                 {
-                    *dst = src;
+                    a.merge_from(p);
                 }
-                if let (Some((dst, ..)), Some((src, ..))) =
-                    (quality_distribution.as_mut(), combined.quality_distribution)
+                if let (Some((a, ..)), Some((p, ..))) =
+                    (acc.quality_yield.as_mut(), part.quality_yield.as_ref())
                 {
-                    *dst = src;
+                    a.merge_from(p);
                 }
-                if let (Some((dst, ..)), Some((src, ..))) =
-                    (mean_quality.as_mut(), combined.mean_quality)
+                if let (Some((a, _)), Some((p, _))) = (acc.gc_bias.as_mut(), part.gc_bias.as_ref())
                 {
-                    *dst = src;
+                    a.merge_from(p);
                 }
-                if let (Some((dst, ..)), Some((src, ..))) =
-                    (quality_yield.as_mut(), combined.quality_yield)
-                {
-                    *dst = src;
-                }
-                if let (Some((dst, ..)), Some((src, _))) = (gc_bias.as_mut(), combined.gc_bias) {
-                    *dst = src;
-                }
-                if let Some((ref mut dst_wgs, ..)) = wgs {
-                    if combined.wgs_cap_reached {
-                        let ref_str = reference
-                            .as_deref()
-                            .ok_or_else(|| "reference checked above".to_string())?;
-                        if !wgs_regions::collect_by_region(input, ref_str, dst_wgs)? {
-                            for counts in &combined.wgs_counts {
-                                dst_wgs.absorb_counts(counts);
-                            }
-                        }
-                    } else {
+                acc.wgs_counts.extend(part.wgs_counts);
+                acc.wgs_cap_reached |= part.wgs_cap_reached;
+            },
+        )? {
+            combined.flush_wgs();
+            combined.clear_caches();
+            if let (Some((dst, _)), Some((src, _))) = (alignment.as_mut(), combined.alignment) {
+                *dst = src;
+            }
+            if let (Some((dst, ..)), Some((src, _))) = (insert_size.as_mut(), combined.insert_size)
+            {
+                *dst = src;
+            }
+            if let (Some((dst, ..)), Some((src, ..))) =
+                (base_distribution.as_mut(), combined.base_distribution)
+            {
+                *dst = src;
+            }
+            if let (Some((dst, ..)), Some((src, ..))) =
+                (quality_distribution.as_mut(), combined.quality_distribution)
+            {
+                *dst = src;
+            }
+            if let (Some((dst, ..)), Some((src, ..))) =
+                (mean_quality.as_mut(), combined.mean_quality)
+            {
+                *dst = src;
+            }
+            if let (Some((dst, ..)), Some((src, ..))) =
+                (quality_yield.as_mut(), combined.quality_yield)
+            {
+                *dst = src;
+            }
+            if let (Some((dst, ..)), Some((src, _))) = (gc_bias.as_mut(), combined.gc_bias) {
+                *dst = src;
+            }
+            if let Some((ref mut dst_wgs, ..)) = wgs {
+                if combined.wgs_cap_reached {
+                    let ref_str = reference
+                        .as_deref()
+                        .ok_or_else(|| "reference checked above".to_string())?;
+                    if !wgs_regions::collect_by_region(input, ref_str, dst_wgs)? {
                         for counts in &combined.wgs_counts {
                             dst_wgs.absorb_counts(counts);
                         }
                     }
+                } else {
+                    for counts in &combined.wgs_counts {
+                        dst_wgs.absorb_counts(counts);
+                    }
                 }
-                ran_indexed_parallel = true;
             }
+            ran_indexed_parallel = true;
         }
     }
 
@@ -4621,7 +4732,11 @@ fn run_collectmultiplemetrics_single_pass(
         .into_iter()
         .filter(|enabled| *enabled)
         .count();
-        let thread_count = cmm_collector_thread_count(active_collectors);
+        let thread_count = if workers_override == Some(1) {
+            1
+        } else {
+            cmm_collector_thread_count(active_collectors)
+        };
 
         let mut observe_record = |record: &bam::Record| -> Result<(), String> {
             let read_group = if need_rg {
@@ -12315,6 +12430,9 @@ struct GcBiasMetricsSummary {
     active_gc_by_start: Vec<u8>,
     preloaded: Option<Arc<GcPreloadedReference>>,
     tid_to_preloaded: Vec<Option<usize>>,
+    shared: Option<Arc<SharedContigReferenceCache>>,
+    active_entry: Option<Arc<SharedContigEntry>>,
+    active_gc: Option<Arc<Vec<u8>>>,
     total_clusters: u64,
     aligned_reads: u64,
     summary_aligned_reads: u64,
@@ -12372,6 +12490,9 @@ impl GcBiasMetricsSummary {
             active_gc_by_start: Vec::new(),
             preloaded,
             tid_to_preloaded: Vec::new(),
+            shared: None,
+            active_entry: None,
+            active_gc: None,
             total_clusters: 0,
             aligned_reads: 0,
             summary_aligned_reads: 0,
@@ -12397,6 +12518,9 @@ impl GcBiasMetricsSummary {
             active_gc_by_start: Vec::new(),
             preloaded: self.preloaded.clone(),
             tid_to_preloaded: Vec::new(),
+            shared: self.shared.clone(),
+            active_entry: None,
+            active_gc: None,
             total_clusters: 0,
             aligned_reads: 0,
             summary_aligned_reads: 0,
@@ -12405,6 +12529,20 @@ impl GcBiasMetricsSummary {
             unique_summary_aligned_reads: 0,
             emit_unique: self.emit_unique,
         }
+    }
+
+    fn with_shared_cache(&mut self, shared: Arc<SharedContigReferenceCache>) {
+        self.shared = Some(shared);
+    }
+
+    fn clear_active(&mut self) {
+        self.active_contig = None;
+        self.active_entry = None;
+        self.active_gc = None;
+        self.active_sequence.clear();
+        self.active_sequence.shrink_to_fit();
+        self.active_gc_by_start.clear();
+        self.active_gc_by_start.shrink_to_fit();
     }
 
     fn merge_from(&mut self, other: &Self) {
@@ -12430,6 +12568,28 @@ impl GcBiasMetricsSummary {
         }
         self.active_sequence = load_fasta_contig_sequence(&self.reference_path, contig)?;
         self.active_gc_by_start = gc_percent_by_start(&self.active_sequence, window_size);
+        self.active_contig = Some(contig.to_string());
+        Ok(())
+    }
+
+    fn ensure_contig_shared(
+        &mut self,
+        tid_idx: usize,
+        contig: &str,
+        window_size: usize,
+        shared: &SharedContigReferenceCache,
+    ) -> Result<(), String> {
+        if self.active_contig.as_deref() == Some(contig)
+            && self.active_entry.is_some()
+            && self.active_gc.is_some()
+        {
+            return Ok(());
+        }
+        let entry = shared.get_or_load(tid_idx, contig)?;
+        let gc_table =
+            entry.gc_by_start(window_size, |seq| gc_percent_by_start(seq, window_size))?;
+        self.active_entry = Some(entry);
+        self.active_gc = Some(gc_table);
         self.active_contig = Some(contig.to_string());
         Ok(())
     }
@@ -12477,6 +12637,18 @@ impl GcBiasMetricsSummary {
                 self.ensure_contig(contig, window_size)?;
                 (&self.active_sequence, &self.active_gc_by_start)
             }
+        } else if let Some(shared) = self.shared.clone() {
+            let contig = &target_names[tid_idx];
+            self.ensure_contig_shared(tid_idx, contig, window_size, &shared)?;
+            let entry = self
+                .active_entry
+                .as_deref()
+                .ok_or_else(|| "shared GC contig entry missing after load".to_string())?;
+            let gc = self
+                .active_gc
+                .as_deref()
+                .ok_or_else(|| "shared GC table missing after load".to_string())?;
+            (&entry.sequence, gc)
         } else {
             let contig = &target_names[tid_idx];
             self.ensure_contig(contig, window_size)?;
@@ -18736,6 +18908,9 @@ mod tests {
             active_gc_by_start: Vec::new(),
             preloaded: None,
             tid_to_preloaded: Vec::new(),
+            shared: None,
+            active_entry: None,
+            active_gc: None,
             total_clusters: 1,
             aligned_reads: 1,
             summary_aligned_reads: 1,
@@ -18775,6 +18950,248 @@ mod tests {
 
         assert_eq!(summary.read_starts.iter().sum::<u64>(), 1);
         assert_eq!(summary.errors_by_gc.iter().sum::<u64>(), 4);
+    }
+
+    #[test]
+    fn gc_bias_counts_mismatches_against_shared_reference() {
+        let dir = tempfile::tempdir().expect("tempdir exists");
+        let reference = dir.path().join("ref.fa");
+        fs::write(&reference, ">chr1\nAAAACCCCGGGGAAAACCCC\n").expect("reference is written");
+        let ref_str = reference.to_str().unwrap();
+        let targets = vec!["chr1".to_string()];
+
+        let mut expected = GcBiasMetricsSummary::new(ref_str, 4, false).expect("summary");
+        let mut shared_summary = expected.clone_empty();
+        shared_summary.preloaded = None;
+        shared_summary.with_shared_cache(Arc::new(SharedContigReferenceCache::new(ref_str, 1)));
+        assert_eq!(shared_summary.active_sequence, [] as [u8; 0]);
+
+        let mut record = bam::Record::new();
+        record.set(
+            b"mismatched",
+            Some(&CigarString(vec![Cigar::Match(4)])),
+            b"TTTT",
+            b"FFFF",
+        );
+        record.set_tid(0);
+        record.set_pos(0);
+        record.set_flags(0);
+
+        expected
+            .observe(&record, &targets, 4)
+            .expect("preloaded observes");
+        shared_summary
+            .observe(&record, &targets, 4)
+            .expect("shared observes");
+
+        assert_eq!(shared_summary.active_sequence, [] as [u8; 0]);
+        assert_eq!(shared_summary.errors_by_gc, expected.errors_by_gc);
+        assert_eq!(
+            shared_summary.detail_text(4, 0.0),
+            expected.detail_text(4, 0.0)
+        );
+        assert_eq!(
+            shared_summary.summary_text(4, 0.0),
+            expected.summary_text(4, 0.0)
+        );
+    }
+
+    #[test]
+    fn collectmultiplemetrics_split_contigs_with_shared_cache_matches_sequential() {
+        let dir = tempfile::tempdir().expect("tempdir exists");
+        let reference = dir.path().join("ref.fa");
+        let chr1_seq =
+            "ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGT"
+                .repeat(5); // 400 bp
+        let chr2_seq =
+            "TTTTCCCCAAAAGGGGTTTTCCCCAAAAGGGGTTTTCCCCAAAAGGGGTTTTCCCCAAAAGGGGTTTTCCCCAAAAGGGG"
+                .repeat(3); // 240 bp
+        fs::write(
+            &reference,
+            format!(">chr1\n{chr1_seq}\n>chr2\n{chr2_seq}\n"),
+        )
+        .expect("reference writes");
+
+        let bam_path = dir.path().join("input.bam");
+        let mut header = bam::Header::new();
+        for (name, len) in [("chr1", 400_usize), ("chr2", 240_usize)] {
+            let mut sq = HeaderRecord::new(b"SQ");
+            sq.push_tag(b"SN", name);
+            sq.push_tag(b"LN", len);
+            header.push_record(&sq);
+        }
+        {
+            let mut records = Vec::new();
+            let mut push_pair = |name: &[u8],
+                                 tid: i32,
+                                 p1: i64,
+                                 p2: i64,
+                                 seq1: &[u8],
+                                 seq2: &[u8],
+                                 extra_flag: u16| {
+                let mut r1 = bam::Record::new();
+                r1.set(
+                    name,
+                    Some(&CigarString(vec![Cigar::Match(
+                        u32::try_from(seq1.len()).unwrap(),
+                    )])),
+                    seq1,
+                    &vec![35; seq1.len()],
+                );
+                r1.set_flags(0x1 | 0x2 | 0x40 | extra_flag);
+                r1.set_tid(tid);
+                r1.set_pos(p1);
+                r1.set_mtid(tid);
+                r1.set_mpos(p2);
+                r1.set_insert_size(p2 - p1 + i64::try_from(seq2.len()).unwrap());
+                r1.set_mapq(60);
+                records.push(r1);
+
+                let mut r2 = bam::Record::new();
+                r2.set(
+                    name,
+                    Some(&CigarString(vec![Cigar::Match(
+                        u32::try_from(seq2.len()).unwrap(),
+                    )])),
+                    seq2,
+                    &vec![34; seq2.len()],
+                );
+                r2.set_flags(0x1 | 0x2 | 0x10 | 0x80 | extra_flag);
+                r2.set_tid(tid);
+                r2.set_pos(p2);
+                r2.set_mtid(tid);
+                r2.set_mpos(p1);
+                r2.set_insert_size(-(p2 - p1 + i64::try_from(seq2.len()).unwrap()));
+                r2.set_mapq(60);
+                records.push(r2);
+            };
+
+            // Reads crossing split boundaries (span=120 -> splits at 120, 240, 360)
+            push_pair(
+                b"p_cross_120",
+                0,
+                100,
+                140,
+                &chr1_seq.as_bytes()[100..135],
+                &chr1_seq.as_bytes()[140..175],
+                0,
+            );
+            // Read with mismatches near boundary 240
+            push_pair(
+                b"p_mismatch_240",
+                0,
+                225,
+                280,
+                b"TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT",
+                &chr1_seq.as_bytes()[280..315],
+                0,
+            );
+            // Duplicate pair
+            push_pair(
+                b"p_dup",
+                0,
+                225,
+                280,
+                &chr1_seq.as_bytes()[225..260],
+                &chr1_seq.as_bytes()[280..315],
+                0x400,
+            );
+            // chr2 boundary crossing (span=120 -> split at 120)
+            push_pair(
+                b"p_chr2_cross",
+                1,
+                105,
+                150,
+                &chr2_seq.as_bytes()[105..140],
+                &chr2_seq.as_bytes()[150..185],
+                0,
+            );
+
+            // Unplaced unmapped read
+            let mut unmapped = bam::Record::new();
+            unmapped.set(b"unplaced", None, b"ACGTACGTACGT", &[30; 12]);
+            unmapped.set_flags(0x4);
+            unmapped.set_tid(-1);
+            unmapped.set_pos(-1);
+            unmapped.set_mapq(0);
+            records.push(unmapped);
+
+            records.sort_by_key(|rec| (u32::try_from(rec.tid()).unwrap_or(u32::MAX), rec.pos()));
+            let mut writer = bam::Writer::from_path(&bam_path, &header, bam::Format::Bam)
+                .expect("writer creates");
+            for rec in &records {
+                writer.write(rec).unwrap();
+            }
+        }
+        index::build(&bam_path, None, index::Type::Bai, 1).expect("index builds");
+
+        let programs = vec![
+            "CollectAlignmentSummaryMetrics".to_string(),
+            "CollectInsertSizeMetrics".to_string(),
+            "CollectBaseDistributionByCycle".to_string(),
+            "QualityScoreDistribution".to_string(),
+            "MeanQualityByCycle".to_string(),
+            "CollectQualityYieldMetrics".to_string(),
+            "CollectGcBiasMetrics".to_string(),
+            "CollectWgsMetrics".to_string(),
+        ];
+        let raw_args = vec![
+            format!("I={}", bam_path.display()),
+            format!("R={}", reference.display()),
+            "SCAN_WINDOW_SIZE=20".to_string(),
+            "MINIMUM_GENOME_FRACTION=0".to_string(),
+            "SAMPLE_SIZE=0".to_string(),
+            "INCLUDE_BQ_HISTOGRAM=true".to_string(),
+            "COUNT_UNPAIRED=true".to_string(),
+        ];
+        let parsed = normalize_picard_args_for_command("CollectMultipleMetrics", &raw_args)
+            .expect("args normalize");
+
+        let seq_prefix = dir.path().join("seq");
+        let par_prefix = dir.path().join("par");
+        let bam_str = bam_path.to_str().unwrap();
+
+        run_collectmultiplemetrics_single_pass_with_config(
+            &parsed,
+            bam_str,
+            seq_prefix.to_str().unwrap(),
+            "",
+            &programs,
+            Some(1),
+            120,
+            false,
+        )
+        .expect("sequential cmm runs");
+
+        run_collectmultiplemetrics_single_pass_with_config(
+            &parsed,
+            bam_str,
+            par_prefix.to_str().unwrap(),
+            "",
+            &programs,
+            Some(4),
+            120,
+            true,
+        )
+        .expect("parallel split shared-cache cmm runs");
+
+        for suffix in [
+            ".alignment_summary_metrics",
+            ".insert_size_metrics",
+            ".base_distribution_by_cycle_metrics",
+            ".quality_distribution_metrics",
+            ".quality_by_cycle_metrics",
+            ".quality_yield_metrics",
+            ".gc_bias.detail_metrics",
+            ".gc_bias.summary_metrics",
+            ".wgs_metrics",
+        ] {
+            let seq_text = fs::read_to_string(format!("{}{suffix}", seq_prefix.display()))
+                .expect("seq exists");
+            let par_text = fs::read_to_string(format!("{}{suffix}", par_prefix.display()))
+                .expect("par exists");
+            assert_eq!(par_text, seq_text, "mismatch for {suffix}");
+        }
     }
 
     #[test]

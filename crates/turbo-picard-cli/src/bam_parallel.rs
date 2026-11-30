@@ -30,6 +30,14 @@ pub(crate) const BAM_ENC_TO_BASE_SLOT: [u8; 16] = [
 ];
 
 const SINGLE_CONTIG_SPLIT_SPAN: usize = 4_000_000;
+pub(crate) const LARGE_CONTIG_SPLIT_SPAN: usize = 8_000_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ContigSplit {
+    None,
+    SingleContig,
+    LargeContigs { span: usize },
+}
 
 #[inline]
 pub(crate) fn parallel_workers() -> usize {
@@ -116,23 +124,34 @@ pub(crate) enum FetchJob {
     Unmapped,
 }
 
-fn build_jobs(
-    header: &bam::HeaderView,
-    workers: usize,
-    split_single_contig: bool,
-) -> Vec<FetchJob> {
+fn build_jobs(header: &bam::HeaderView, workers: usize, split: ContigSplit) -> Vec<FetchJob> {
     let count = header.target_count();
     let mut jobs = Vec::with_capacity(usize::try_from(count).unwrap_or(0) + 1);
-    let split_single = split_single_contig && count == 1;
     for tid in 0..count {
         let len = header
             .target_len(tid)
             .and_then(|value| i64::try_from(value).ok())
             .unwrap_or(i64::MAX);
-        if split_single && len > i64::try_from(SINGLE_CONTIG_SPLIT_SPAN).unwrap_or(i64::MAX) {
-            let span = i64::try_from(SINGLE_CONTIG_SPLIT_SPAN / workers.clamp(1, 4))
-                .unwrap_or(1_000_000)
-                .max(250_000);
+        let chunk_span = match split {
+            ContigSplit::None => None,
+            ContigSplit::SingleContig => (count == 1
+                && len > i64::try_from(SINGLE_CONTIG_SPLIT_SPAN).unwrap_or(i64::MAX))
+            .then(|| {
+                i64::try_from(SINGLE_CONTIG_SPLIT_SPAN / workers.clamp(1, 4))
+                    .unwrap_or(1_000_000)
+                    .max(250_000)
+            }),
+            ContigSplit::LargeContigs { span } => {
+                let max_span = if count == 1 && span > SINGLE_CONTIG_SPLIT_SPAN {
+                    (SINGLE_CONTIG_SPLIT_SPAN / workers.clamp(1, 4)).max(250_000)
+                } else {
+                    span
+                };
+                (max_span > 0 && len > i64::try_from(max_span).unwrap_or(i64::MAX))
+                    .then(|| i64::try_from(max_span).unwrap_or(i64::MAX))
+            }
+        };
+        if let Some(span) = chunk_span {
             let mut start = 0_i64;
             while start < len {
                 let end = start.saturating_add(span).min(len);
@@ -164,12 +183,65 @@ pub(crate) fn collect_indexed_parallel<S, MakeState, Observe, Merge>(
     split_single_contig: bool,
     make_state: MakeState,
     observe: Observe,
-    mut merge: Merge,
+    merge: Merge,
 ) -> Result<Option<(S, bam::HeaderView)>, String>
 where
     S: Send,
     MakeState: Fn() -> Result<S, String> + Sync,
     Observe: Fn(&mut S, &bam::Record) -> Result<(), String> + Sync,
+    Merge: FnMut(&mut S, S),
+{
+    let split = if split_single_contig {
+        ContigSplit::SingleContig
+    } else {
+        ContigSplit::None
+    };
+    collect_indexed_parallel_with_hooks(
+        input,
+        reference,
+        workers,
+        split,
+        make_state,
+        |_, _| Ok(()),
+        |state, record, in_bounds| {
+            if in_bounds {
+                observe(state, record)?;
+            }
+            Ok(())
+        },
+        |_, _| Ok(()),
+        merge,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "threaded region loop takes lifecycle callbacks without extra heap boxing"
+)]
+pub(crate) fn collect_indexed_parallel_with_hooks<
+    S,
+    MakeState,
+    OnJobStart,
+    Observe,
+    OnJobEnd,
+    Merge,
+>(
+    input: &str,
+    reference: Option<&str>,
+    workers: usize,
+    split: ContigSplit,
+    make_state: MakeState,
+    on_job_start: OnJobStart,
+    observe: Observe,
+    on_job_end: OnJobEnd,
+    mut merge: Merge,
+) -> Result<Option<(S, bam::HeaderView)>, String>
+where
+    S: Send,
+    MakeState: Fn() -> Result<S, String> + Sync,
+    OnJobStart: Fn(&mut S, FetchJob) -> Result<(), String> + Sync,
+    Observe: Fn(&mut S, &bam::Record, bool) -> Result<(), String> + Sync,
+    OnJobEnd: Fn(&mut S, FetchJob) -> Result<(), String> + Sync,
     Merge: FnMut(&mut S, S),
 {
     if workers < 2 {
@@ -184,7 +256,7 @@ where
     let header = probe.header().clone();
     drop(probe);
 
-    let jobs = build_jobs(&header, workers, split_single_contig);
+    let jobs = build_jobs(&header, workers, split);
     if jobs.len() <= 1 {
         return Ok(None);
     }
@@ -198,7 +270,9 @@ where
             let jobs = jobs.as_slice();
             let next_job = &next_job;
             let make_state = &make_state;
+            let on_job_start = &on_job_start;
             let observe = &observe;
+            let on_job_end = &on_job_end;
             handles.push(scope.spawn(move || -> Result<S, String> {
                 let mut reader = open_indexed_optional_ref(input, index, reference)
                     .map_err(|error| error.to_string())?;
@@ -209,6 +283,7 @@ where
                     let Some(&job) = jobs.get(idx) else {
                         break;
                     };
+                    on_job_start(&mut state, job)?;
                     match job {
                         FetchJob::Region {
                             tid,
@@ -221,13 +296,11 @@ where
                                 .map_err(|error| error.to_string())?;
                             while let Some(result) = reader.read(&mut record) {
                                 result.map_err(|error| error.to_string())?;
-                                if split_bounds {
+                                let in_bounds = !split_bounds || {
                                     let pos = record.pos();
-                                    if pos < start || pos >= end {
-                                        continue;
-                                    }
-                                }
-                                observe(&mut state, &record)?;
+                                    pos >= start && pos < end
+                                };
+                                observe(&mut state, &record, in_bounds)?;
                             }
                         }
                         FetchJob::Unmapped => {
@@ -236,10 +309,11 @@ where
                                 .map_err(|error| error.to_string())?;
                             while let Some(result) = reader.read(&mut record) {
                                 result.map_err(|error| error.to_string())?;
-                                observe(&mut state, &record)?;
+                                observe(&mut state, &record, true)?;
                             }
                         }
                     }
+                    on_job_end(&mut state, job)?;
                 }
                 Ok(state)
             }));
@@ -337,5 +411,103 @@ mod tests {
         par_names.sort();
 
         assert_eq!(par_names, seq_names);
+    }
+
+    #[test]
+    fn collect_indexed_parallel_with_hooks_splits_large_contigs_and_marks_boundary_reads_once() {
+        let dir = tempfile::tempdir().expect("tempdir exists");
+        let bam_path = dir.path().join("split.bam");
+        let mut header = bam::Header::new();
+        for name in ["chr1", "chr2"] {
+            let mut sq = bam::header::HeaderRecord::new(b"SQ");
+            sq.push_tag(b"SN", name);
+            sq.push_tag(b"LN", 400);
+            header.push_record(&sq);
+        }
+        {
+            let mut writer = bam::Writer::from_path(&bam_path, &header, bam::Format::Bam)
+                .expect("writer creates");
+            for (tid, pos, name, unmapped) in [
+                (0, 80, b"cross_100".as_slice(), false),
+                (0, 99, b"edge_99".as_slice(), false),
+                (0, 100, b"exact_100".as_slice(), false),
+                (0, 185, b"cross_200".as_slice(), false),
+                (0, 250, b"mid_250".as_slice(), false),
+                (1, 90, b"chr2_cross".as_slice(), false),
+                (-1, -1, b"unplaced".as_slice(), true),
+            ] {
+                let mut rec = bam::Record::new();
+                if tid >= 0 && !unmapped {
+                    rec.set(
+                        name,
+                        Some(&CigarString(vec![Cigar::Match(30)])),
+                        &[b'A'; 30],
+                        &[30; 30],
+                    );
+                    rec.set_flags(0);
+                } else {
+                    rec.set(name, None, &[b'A'; 30], &[30; 30]);
+                    rec.set_flags(0x4);
+                }
+                rec.set_tid(tid);
+                rec.set_pos(pos);
+                rec.set_mapq(if unmapped { 0 } else { 60 });
+                writer.write(&rec).expect("record writes");
+            }
+        }
+        bam::index::build(&bam_path, None, bam::index::Type::Bai, 1).expect("index builds");
+        let input = bam_path.to_string_lossy().to_string();
+
+        let (mut outcome, _) = collect_indexed_parallel_with_hooks(
+            &input,
+            None,
+            4,
+            ContigSplit::LargeContigs { span: 100 },
+            || Ok((Vec::<String>::new(), 0usize, 0usize, 0usize)),
+            |state, _job| {
+                state.1 += 1;
+                Ok(())
+            },
+            |state, rec, in_bounds| {
+                state.3 += 1;
+                if in_bounds {
+                    state
+                        .0
+                        .push(String::from_utf8_lossy(rec.qname()).to_string());
+                }
+                Ok(())
+            },
+            |state, _job| {
+                state.2 += 1;
+                Ok(())
+            },
+            |acc, part| {
+                acc.0.extend(part.0);
+                acc.1 += part.1;
+                acc.2 += part.2;
+                acc.3 += part.3;
+            },
+        )
+        .expect("parallel runs")
+        .expect("parallel used");
+
+        outcome.0.sort();
+        assert_eq!(
+            outcome.0,
+            vec![
+                "chr2_cross",
+                "cross_100",
+                "cross_200",
+                "edge_99",
+                "exact_100",
+                "mid_250",
+                "unplaced",
+            ]
+        );
+        // 4 chunks for chr1 + 4 chunks for chr2 + 1 Unmapped = 9 jobs
+        assert_eq!(outcome.1, 9);
+        assert_eq!(outcome.2, 9);
+        // Boundary-spanning reads appear in >1 fetch, so total fetched > in_bounds count (7)
+        assert!(outcome.3 > 7);
     }
 }
