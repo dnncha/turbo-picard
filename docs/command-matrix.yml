@@ -544,6 +544,11 @@ commands:
     status: fallback-only
     native_scope: "Delegated to upstream Picard 3.4.0. turbo-picard runs the native accelerated implementation when one exists; otherwise it transparently forwards to upstream Picard when fallback is configured or auto-discovered."
     fallback_scope: Transparent upstream Picard 3.4.0 delegation. No native fast path yet.
+  - name: verify
+    status: native
+    parity_script: tools/verify_basic_verify_parity.sh
+    native_scope: "turbo-picard utility command that runs turbo-picard (with TURBO_PICARD_REQUIRE_NATIVE=1) side by side against upstream Picard inside isolated temporary output directories, compares outputs semantically without touching workspace paths, and prints human text, --json, or --shareable-report Markdown."
+    fallback_scope: This is not an upstream Picard command and does not delegate to fallback.
   - name: ViewSam
     status: partial-native
     parity_script: tools/verify_basic_viewsam_parity.sh

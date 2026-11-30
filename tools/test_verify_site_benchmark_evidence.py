@@ -56,6 +56,7 @@ doctor
 explain
 mcp
 trial
+verify
 CollectHsMetrics
 CollectRnaSeqMetrics
 CollectSamErrorMetrics

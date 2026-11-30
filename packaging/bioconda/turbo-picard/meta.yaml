@@ -45,6 +45,7 @@ test:
     - turbo-picard doctor --help
     - turbo-picard explain --help
     - turbo-picard trial --help
+    - turbo-picard verify --help
     - turbo-picard mcp --help
     - turbo-picard MarkDuplicates --help
     - turbo-picard SortSam --help

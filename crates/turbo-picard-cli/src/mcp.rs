@@ -7,11 +7,12 @@ use std::process::Command;
 
 const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const OUTPUT_TAIL_BYTES: usize = 16 * 1024;
-pub(crate) const REPORT_SUBCOMMANDS: [&str; 6] = [
+pub(crate) const REPORT_SUBCOMMANDS: [&str; 7] = [
     "capabilities",
     "doctor",
     "explain",
     "trial",
+    "verify",
     "mcp",
     "AccelerationStatus",
 ];

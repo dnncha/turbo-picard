@@ -61,7 +61,7 @@ class MarketingSiteTests(unittest.TestCase):
         assert page.commands["CollectRnaSeqMetrics"] == "partial-native"
         assert page.commands["CollectSamErrorMetrics"] == "partial-native"
         assert page.commands["MarkDuplicates"] == "partial-native"
-        assert len(page.commands) == 127
+        assert len(page.commands) == 128
 
     def test_home_is_not_a_large_ratio_advertisement(self) -> None:
         home = (build.ROOT / "docs/site/index.html").read_text()

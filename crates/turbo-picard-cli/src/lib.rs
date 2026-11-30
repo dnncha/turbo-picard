@@ -224,6 +224,30 @@ pub fn run_cli(program_name: &str, raw_args: impl IntoIterator<Item = String>) -
             }
             0
         }
+        Some("verify") => {
+            let command_args = args.cloned().collect::<Vec<_>>();
+            match parse_verify_args(&command_args) {
+                Ok(VerifyInvocation::Help) => {
+                    print_verify_help(program_name);
+                    0
+                }
+                Ok(VerifyInvocation::Run {
+                    format,
+                    command,
+                    args,
+                }) => match run_verify(format, &command, &args) {
+                    Ok(code) => code,
+                    Err(error) => {
+                        eprintln!("{error}");
+                        2
+                    }
+                },
+                Err(error) => {
+                    eprintln!("{error}");
+                    2
+                }
+            }
+        }
         Some("AccelerationStatus") => {
             let command_args = args.cloned().collect::<Vec<_>>();
             if command_args
@@ -277,6 +301,7 @@ Available commands:
   capabilities      Lists the complete native/fallback and benchmark evidence contract
   explain COMMAND   Explains whether a command is native, partial-native, or fallback-only
   trial COMMAND     Prints a side-by-side Picard/turbo-picard trial contract
+  verify COMMAND    Runs turbo-picard side by side against Picard in isolated temp dirs
   mcp               Serves capabilities, explain, trial, doctor, run and verify over MCP stdio
   AddOrReplaceReadGroups
                     Adds or replaces a single read group in SAM/BAM/CRAM files
@@ -406,6 +431,25 @@ beside upstream Picard. The report includes copyable Picard and turbo-picard
 commands, declared output arguments, fallback state, and the comparison evidence
 to keep with a workflow review. Use --json or --format json for workflow-manager
 and CI integrations."
+    );
+}
+
+fn print_verify_help(program_name: &str) {
+    println!(
+        "\
+Usage: {program_name} verify [OPTIONS] <PicardCommand> [KEY=VALUE ...]
+
+Options (before <PicardCommand>):
+  --json, --format json          Print the machine-readable JSON comparison report
+  --shareable-report, --format markdown
+                                 Print a redacted Markdown summary safe for issues
+  --format text                  Print human-readable text output (default)
+  -h, --help                     Show this help message
+
+Runs turbo-picard (with TURBO_PICARD_REQUIRE_NATIVE=1) side by side against
+upstream Picard inside isolated temporary output directories, without writing
+to or overwriting workspace output paths. Exits 0 on pass, 1 on mismatch or
+execution failure, and 2 when upstream Picard is unavailable or arguments are invalid."
     );
 }
 
@@ -689,6 +733,99 @@ fn parse_explain_args(args: &[String]) -> Result<(ExplainFormat, Vec<String>), C
 
 fn parse_trial_args(args: &[String]) -> Result<(ExplainFormat, Vec<String>), CommandError> {
     parse_report_args("trial", args)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VerifyFormat {
+    Text,
+    Json,
+    Markdown,
+}
+
+enum VerifyInvocation {
+    Help,
+    Run {
+        format: VerifyFormat,
+        command: String,
+        args: Vec<String>,
+    },
+}
+
+fn parse_verify_args(args: &[String]) -> Result<VerifyInvocation, CommandError> {
+    let mut format = VerifyFormat::Text;
+    let mut index = 0usize;
+
+    while let Some(arg) = args.get(index) {
+        match arg.as_str() {
+            "--help" | "-h" => return Ok(VerifyInvocation::Help),
+            "--json" | "--format=json" | "FORMAT=json" | "FORMAT=JSON" => {
+                format = VerifyFormat::Json;
+            }
+            "--shareable-report" | "--format=markdown" | "FORMAT=markdown" | "FORMAT=MARKDOWN" => {
+                format = VerifyFormat::Markdown;
+            }
+            "--format=text" | "FORMAT=text" | "FORMAT=TEXT" => {
+                format = VerifyFormat::Text;
+            }
+            "--format" => {
+                let Some(value) = args.get(index + 1) else {
+                    return Err("missing verify format after --format".into());
+                };
+                format = match value.as_str() {
+                    "json" | "JSON" => VerifyFormat::Json,
+                    "text" | "TEXT" => VerifyFormat::Text,
+                    "markdown" | "MARKDOWN" => VerifyFormat::Markdown,
+                    _ => {
+                        return Err(unsupported(format!(
+                            "unsupported verify format option: --format {value}"
+                        )));
+                    }
+                };
+                index += 1;
+            }
+            value if value.starts_with("--format=") || value.starts_with("FORMAT=") => {
+                return Err(unsupported(format!(
+                    "unsupported verify format option: {value}"
+                )));
+            }
+            value if value.starts_with('-') => {
+                return Err(unsupported(format!("unsupported verify option: {value}")));
+            }
+            command => {
+                return Ok(VerifyInvocation::Run {
+                    format,
+                    command: command.to_string(),
+                    args: args[index + 1..].to_vec(),
+                });
+            }
+        }
+        index += 1;
+    }
+
+    Err(
+        "usage: turbo-picard verify [--json | --shareable-report] <PicardCommand> [KEY=VALUE ...]"
+            .into(),
+    )
+}
+
+fn run_verify(format: VerifyFormat, command: &str, args: &[String]) -> Result<i32, CommandError> {
+    let cwd =
+        env::current_dir().map_err(|error| format!("cannot read working directory: {error}"))?;
+    let (report, _) = mcp_verify::run_verify_report(command, args, &cwd)?;
+    let rendered = match format {
+        VerifyFormat::Text => mcp_verify::format_verify_human(&report),
+        VerifyFormat::Json => {
+            serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?
+        }
+        VerifyFormat::Markdown => mcp_verify::format_verify_shareable_markdown(&report),
+    };
+    println!("{rendered}");
+    let exit_code = match report["verdict"].as_str() {
+        Some("pass") => 0,
+        Some("unavailable") => 2,
+        _ => 1,
+    };
+    Ok(exit_code)
 }
 
 fn parse_report_args(
