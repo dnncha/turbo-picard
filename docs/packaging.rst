@@ -55,8 +55,9 @@ Bioconda accepted the `initial recipes
 <https://github.com/bioconda/bioconda-recipes/pull/65922>`_ on 4 October 2026.
 The channel indexes checked on 25 October list version ``0.1.15`` of the main
 package for Linux x86_64/ARM64 and macOS Intel/Apple Silicon. Use PyPI or the
-versioned container when the task requires ``0.1.17``. The `main package update
-<https://github.com/bioconda/bioconda-recipes/pull/69890>`_ and `shim update
+versioned container when the task requires ``0.1.22``. The `combined 0.1.22 update
+<https://github.com/bioconda/bioconda-recipes/pull/72127>`_, `main package update
+<https://github.com/bioconda/bioconda-recipes/pull/69890>`_, and `shim update
 <https://github.com/bioconda/bioconda-recipes/pull/69891>`_ are open upstream;
 their presence does not establish channel publication.
 

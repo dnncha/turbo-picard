@@ -51,6 +51,7 @@ about:
   doc_url: https://turbo-picard.readthedocs.io/
   dev_url: https://github.com/dnncha/turbo-picard
   license: MIT
+  license_family: MIT
   license_file:
     - LICENSE
     - THIRDPARTY.yml
@@ -64,3 +65,6 @@ about:
 extra:
   recipe-maintainers:
     - dnncha
+  additional-platforms:
+    - linux-aarch64
+    - osx-arm64

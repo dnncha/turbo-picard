@@ -3,23 +3,17 @@ JOSS submission checklist
 
 This repository includes a short JOSS-style paper draft in ``paper/``.
 
-Current status: technically prepared, but do not submit to JOSS yet. The paper,
-metadata, release archive, and paper-build workflow are in place. The missing
-piece is time: current JOSS pre-review screening requires more than six months
-of public development history, with active work spread across that period. This
-repository's first commit is dated 2026-05-25, so the earliest reasonable
-submission window is after 2026-11-25, assuming development and public release
-activity continues.
+Current status: technically prepared and past the six-month public history
+gate. The repository's first commit is dated 2026-05-25, so the six-month
+window opened after 2026-11-25 with active public commits, tagged releases,
+CI history, and 30x WGS parity evidence in place.
 
-This should be treated as a real gate, not a paperwork detail. Submitting before
-there is enough public history would likely waste reviewer/editor time and risk
-a desk rejection for a reason we can already see.
-
-Before submitting later:
+Before submitting through the JOSS form:
 
 * Confirm the intended public release is archived and citable. The latest Zenodo
-  archive documented here is ``v0.1.10``, DOI:
-  https://doi.org/10.5281/zenodo.21511256. Confirm an archive for a later
+  archive documented here is ``v0.1.22``, DOI:
+  https://doi.org/10.5281/zenodo.24519043 (concept DOI:
+  https://doi.org/10.5281/zenodo.20541927). Confirm an archive for a later
   release before describing its DOI as current.
 * Confirm the repository still satisfies the current JOSS pre-review gates:
   public development history, demonstrated research use, active open-source
@@ -47,7 +41,7 @@ Before submitting later:
 
   * repository: ``https://github.com/dnncha/turbo-picard``
   * paper path: ``paper/paper.md``
-  * archive DOI: ``10.5281/zenodo.21511256``
+  * archive DOI: ``10.5281/zenodo.24519043``
   * conflict of interest: none, unless that changes before submission
   * related publications: none, unless a Bioinformatics/BMC/preprint submission
     exists by then
