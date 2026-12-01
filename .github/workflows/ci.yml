@@ -237,6 +237,8 @@ jobs:
           ./tools/verify_basic_doctor_parity.sh
           ./tools/verify_basic_explain_parity.sh
           ./tools/verify_basic_trial_parity.sh
+          ./tools/verify_basic_mcp_parity.sh
+          ./tools/verify_basic_verify_parity.sh
           # Workload parity must fail if the native implementation rejects a case.
           export TURBO_PICARD_REQUIRE_NATIVE=1
           TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_cram_parity.sh
@@ -300,3 +302,33 @@ jobs:
           path: |
             ${{ runner.temp }}/adversarial-parity/
             ${{ runner.temp }}/parity-evidence/
+
+  multiqc:
+    name: MultiQC compatibility
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev make pkg-config
+
+      - name: Build turbo-picard executable
+        run: cargo build --release --locked -p turbo-picard-cli --bin turbo-picard
+
+      - name: Install pinned MultiQC runtime
+        run: python3 -m pip install "multiqc==1.35"
+
+      - name: Test MultiQC Picard compatibility
+        env:
+          TURBO_PICARD_BIN: ${{ github.workspace }}/target/release/turbo-picard
+        run: |
+          python3 tools/verify_multiqc_compatibility.py
