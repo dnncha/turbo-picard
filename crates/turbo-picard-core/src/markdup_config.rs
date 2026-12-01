@@ -236,7 +236,7 @@ fn optional_assume_sort_order(
         return Ok(None);
     };
 
-    if value == "coordinate" {
+    if matches!(value.as_str(), "coordinate" | "queryname") {
         Ok(Some(value))
     } else {
         Err(MarkDuplicatesConfigError::UnsupportedOption(format!(

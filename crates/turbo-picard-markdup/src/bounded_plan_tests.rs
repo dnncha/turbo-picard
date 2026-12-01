@@ -376,3 +376,304 @@ fn buffered_decision_replay_batches_underlying_reads() {
         "decision replay should batch thousands of short reads"
     );
 }
+
+fn query_header(sort_order: &str, group_order: Option<&str>, second_library: &str) -> bam::Header {
+    let mut header = bam::Header::new();
+    let mut hd = HeaderRecord::new(b"HD");
+    hd.push_tag(b"VN", "1.6").push_tag(b"SO", sort_order);
+    if let Some(go) = group_order {
+        hd.push_tag(b"GO", go);
+    }
+    header.push_record(&hd);
+    header.push_record(
+        HeaderRecord::new(b"SQ")
+            .push_tag(b"SN", "chr1")
+            .push_tag(b"LN", 10_000_000),
+    );
+    for (id, library) in [("rg1", "lib1"), ("rg2", second_library)] {
+        header.push_record(
+            HeaderRecord::new(b"RG")
+                .push_tag(b"ID", id)
+                .push_tag(b"SM", "sample")
+                .push_tag(b"LB", library)
+                .push_tag(b"PL", "ILLUMINA"),
+        );
+    }
+    header
+}
+
+fn unmapped_record(name: &[u8], group: &str, flags: u16, tid: i32, pos: i64) -> bam::Record {
+    let mut rec = bam::Record::new();
+    rec.set(name, None, &[b'A'; 20], &[30; 20]);
+    rec.set_flags(flags);
+    rec.set_tid(tid);
+    rec.set_pos(pos);
+    rec.set_mtid(tid);
+    rec.set_mpos(pos);
+    rec.push_aux(b"RG", Aux::String(group)).unwrap();
+    rec
+}
+
+#[test]
+fn header_order_parsing_and_assume_queryname_rewrite_match_picard() {
+    let coord = query_header("coordinate", None, "lib1");
+    let coord_view = bam::HeaderView::from_bytes(coord.to_bytes().as_slice());
+    assert_eq!(
+        parse_header_order(&coord_view),
+        (Some("coordinate".to_string()), None)
+    );
+
+    let rewritten = rewrite_header_to_unknown_query_group(&coord_view);
+    let rewritten_view = bam::HeaderView::from_bytes(rewritten.to_bytes().as_slice());
+    assert_eq!(
+        parse_header_order(&rewritten_view),
+        (Some("unknown".to_string()), Some("query".to_string()))
+    );
+
+    let qgroup = query_header("unsorted", Some("query"), "lib1");
+    let qgroup_view = bam::HeaderView::from_bytes(qgroup.to_bytes().as_slice());
+    assert_eq!(
+        parse_header_order(&qgroup_view),
+        (Some("unsorted".to_string()), Some("query".to_string()))
+    );
+}
+
+#[test]
+fn queryname_bounded_plan_marks_tag_along_records_without_inflating_metrics() {
+    let dir = tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.assume_sorted = false;
+    cfg.tag_duplicate_set_members = true;
+    cfg.tagging_policy = Some("All".to_string());
+    cfg.read_name_regex = None;
+    cfg.optical_duplicate_pixel_distance = Some(100);
+
+    {
+        let mut writer = bam::Writer::from_path(
+            &cfg.input,
+            &query_header("queryname", None, "lib1"),
+            bam::Format::Bam,
+        )
+        .unwrap();
+
+        // Template A (tile 1101, 100:100): score 80 -> winner, template_first_ordinal = 0
+        writer
+            .write(&record(b"SIM:1:FC:1:1101:100:100", "rg1", 99, 100, 200, 40))
+            .unwrap();
+        writer
+            .write(&record(
+                b"SIM:1:FC:1:1101:100:100",
+                "rg1",
+                147,
+                200,
+                100,
+                40,
+            ))
+            .unwrap();
+        writer
+            .write(&record(
+                b"SIM:1:FC:1:1101:100:100",
+                "rg1",
+                0x0063 | 0x0100,
+                500,
+                200,
+                30,
+            ))
+            .unwrap();
+
+        // Template B (tile 1101, 120:120): optical duplicate; unmapped mate comes FIRST (ordinal 3)!
+        writer
+            .write(&unmapped_record(
+                b"SIM:1:FC:1:1101:120:120",
+                "rg1",
+                0x1 | 0x4 | 0x40,
+                0,
+                100,
+            ))
+            .unwrap();
+        writer
+            .write(&record(b"SIM:1:FC:1:1101:120:120", "rg1", 99, 100, 200, 20))
+            .unwrap();
+        writer
+            .write(&record(
+                b"SIM:1:FC:1:1101:120:120",
+                "rg1",
+                147,
+                200,
+                100,
+                20,
+            ))
+            .unwrap();
+        writer
+            .write(&record(
+                b"SIM:1:FC:1:1101:120:120",
+                "rg1",
+                0x0093 | 0x0800,
+                800,
+                100,
+                20,
+            ))
+            .unwrap();
+
+        // Template C (tile 1101, 5000:5000): library duplicate with secondary record
+        writer
+            .write(&record(
+                b"SIM:1:FC:1:1101:5000:5000",
+                "rg1",
+                99,
+                100,
+                200,
+                15,
+            ))
+            .unwrap();
+        writer
+            .write(&record(
+                b"SIM:1:FC:1:1101:5000:5000",
+                "rg1",
+                147,
+                200,
+                100,
+                15,
+            ))
+            .unwrap();
+        writer
+            .write(&record(
+                b"SIM:1:FC:1:1101:5000:5000",
+                "rg1",
+                0x0063 | 0x0100,
+                900,
+                200,
+                15,
+            ))
+            .unwrap();
+
+        // Template D: orphan mapped R1 tainted by pair at (100, -1) plus unmapped R2
+        writer
+            .write(&record(b"frag-orphan", "rg1", 73, 100, -1, 25))
+            .unwrap();
+        writer
+            .write(&unmapped_record(b"frag-orphan", "rg1", 133, 0, 100))
+            .unwrap();
+    }
+
+    assert!(
+        try_run_small_single_bam_compact_plan(&cfg)
+            .unwrap()
+            .is_none()
+    );
+    let summary = run(&cfg).unwrap();
+    assert_eq!(summary.read_pairs_examined, 3);
+    assert_eq!(summary.paired_records_examined, 6);
+    assert_eq!(summary.unpaired_reads_examined, 1);
+    assert_eq!(summary.duplicate_pair_records, 4);
+    assert_eq!(summary.unpaired_duplicate_records, 1);
+    assert_eq!(summary.read_pair_optical_duplicates, 1);
+    assert_eq!(summary.secondary_or_supplementary_records, 3);
+    assert_eq!(summary.unmapped_records, 2);
+
+    let mut out_reader = bam::Reader::from_path(&cfg.output).unwrap();
+    let out_records: Vec<bam::Record> = out_reader.records().map(Result::unwrap).collect();
+    assert_eq!(out_records.len(), 12);
+
+    // Template A: not duplicate, primary records have DI=0 DS=3, secondary has no DI/DS
+    for idx in [0, 1] {
+        assert_eq!(out_records[idx].flags() & DUPLICATE_FLAG, 0);
+        assert_eq!(out_records[idx].aux(b"DI").unwrap(), Aux::I32(0));
+        assert_eq!(out_records[idx].aux(b"DS").unwrap(), Aux::I32(3));
+        assert!(out_records[idx].aux(b"DT").is_err());
+    }
+    assert_eq!(out_records[2].flags() & DUPLICATE_FLAG, 0);
+    assert!(out_records[2].aux(b"DI").is_err());
+
+    // Template B: optical duplicate -> ALL 4 records (unmapped, R1, R2, supp) have 0x400 + DT=SQ;
+    // only primary mapped R1 & R2 have DI=0 DS=3
+    for idx in [3, 4, 5, 6] {
+        assert_ne!(out_records[idx].flags() & DUPLICATE_FLAG, 0);
+        assert_eq!(out_records[idx].aux(b"DT").unwrap(), Aux::String("SQ"));
+    }
+    assert!(out_records[3].aux(b"DI").is_err());
+    assert_eq!(out_records[4].aux(b"DI").unwrap(), Aux::I32(0));
+    assert_eq!(out_records[5].aux(b"DI").unwrap(), Aux::I32(0));
+    assert!(out_records[6].aux(b"DI").is_err());
+
+    // Template C: library duplicate -> ALL 3 records have 0x400 + DT=LB; primary have DI=0 DS=3
+    for idx in [7, 8, 9] {
+        assert_ne!(out_records[idx].flags() & DUPLICATE_FLAG, 0);
+        assert_eq!(out_records[idx].aux(b"DT").unwrap(), Aux::String("LB"));
+    }
+    assert_eq!(out_records[7].aux(b"DI").unwrap(), Aux::I32(0));
+    assert_eq!(out_records[8].aux(b"DI").unwrap(), Aux::I32(0));
+    assert!(out_records[9].aux(b"DI").is_err());
+
+    // Template D (orphan + unmapped mate tainted by pair): both get 0x400
+    assert_ne!(out_records[10].flags() & DUPLICATE_FLAG, 0);
+    assert_ne!(out_records[11].flags() & DUPLICATE_FLAG, 0);
+
+    // Bitset path + REMOVE_SEQUENCING_DUPLICATES + GO:query + ASSUME_SORT_ORDER=queryname
+    let mut cfg_rm_seq = cfg.clone();
+    cfg_rm_seq.assume_sort_order = Some("queryname".to_string());
+    cfg_rm_seq.tag_duplicate_set_members = false;
+    cfg_rm_seq.remove_sequencing_duplicates = true;
+    cfg_rm_seq.output = dir.path().join("rm_seq.bam").display().to_string();
+    cfg_rm_seq.metrics_file = dir.path().join("rm_seq.metrics").display().to_string();
+    run(&cfg_rm_seq).unwrap();
+
+    let mut rm_reader = bam::Reader::from_path(&cfg_rm_seq.output).unwrap();
+    assert_eq!(
+        parse_header_order(rm_reader.header()),
+        (Some("unknown".to_string()), Some("query".to_string()))
+    );
+    let kept_names: Vec<String> = rm_reader
+        .records()
+        .map(|r| String::from_utf8_lossy(r.unwrap().qname()).into_owned())
+        .collect();
+    assert_eq!(kept_names.len(), 8);
+    assert!(!kept_names.iter().any(|n| n == "SIM:1:FC:1:1101:120:120"));
+
+    // Explicit GO:query header without ASSUME_SORT_ORDER
+    let mut cfg_go = config(dir.path());
+    cfg_go.assume_sorted = false;
+    cfg_go.input = dir.path().join("go_query.bam").display().to_string();
+    cfg_go.inputs = vec![cfg_go.input.clone()];
+    cfg_go.output = dir.path().join("go_out.bam").display().to_string();
+    cfg_go.metrics_file = dir.path().join("go.metrics").display().to_string();
+    cfg_go.remove_duplicates = true;
+    {
+        let mut writer = bam::Writer::from_path(
+            &cfg_go.input,
+            &query_header("unsorted", Some("query"), "lib2"),
+            bam::Format::Bam,
+        )
+        .unwrap();
+        for &(name, q) in &[("win", 40_u8), ("dup", 15_u8)] {
+            writer
+                .write(&record(name.as_bytes(), "rg1", 99, 100, 200, q))
+                .unwrap();
+            writer
+                .write(&record(name.as_bytes(), "rg1", 147, 200, 100, q))
+                .unwrap();
+            writer
+                .write(&record(
+                    name.as_bytes(),
+                    "rg1",
+                    0x0063 | 0x0100,
+                    400,
+                    200,
+                    q,
+                ))
+                .unwrap();
+        }
+    }
+    let go_summary = run(&cfg_go).unwrap();
+    assert_eq!(go_summary.read_pairs_examined, 2);
+    assert_eq!(go_summary.duplicate_pair_records, 2);
+    let go_kept: Vec<Vec<u8>> = bam::Reader::from_path(&cfg_go.output)
+        .unwrap()
+        .records()
+        .map(|r| r.unwrap().qname().to_vec())
+        .collect();
+    assert_eq!(
+        go_kept,
+        vec![b"win".to_vec(), b"win".to_vec(), b"win".to_vec()]
+    );
+}

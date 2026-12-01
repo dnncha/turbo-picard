@@ -445,12 +445,227 @@ fn supports_external_markdup_plan(config: &MarkDuplicatesConfig) -> bool {
     })
 }
 
-fn try_run_external_plan(
-    config: &MarkDuplicatesConfig,
-) -> Result<Option<MarkDuplicatesSummary>, MarkDuplicatesError> {
-    if !supports_external_markdup_plan(config) {
-        return Ok(None);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InputOrderMode {
+    Coordinate,
+    QueryGrouped {
+        rewrite_header_to_unknown_query: bool,
+    },
+}
+
+fn parse_header_order(header: &bam::HeaderView) -> (Option<String>, Option<String>) {
+    let raw = String::from_utf8_lossy(header.as_bytes());
+    let Some(hd_line) = raw.lines().find(|line| line.starts_with("@HD\t")) else {
+        return (None, None);
+    };
+    let mut sort_order = None;
+    let mut group_order = None;
+    for field in hd_line.split('\t').skip(1) {
+        if let Some(value) = field.strip_prefix("SO:") {
+            sort_order = Some(value.to_string());
+        } else if let Some(value) = field.strip_prefix("GO:") {
+            group_order = Some(value.to_string());
+        }
     }
+    (sort_order, group_order)
+}
+
+fn detect_input_order_mode(
+    header: &bam::HeaderView,
+    config: &MarkDuplicatesConfig,
+) -> InputOrderMode {
+    if config.assume_sort_order.as_deref() == Some("queryname") {
+        return InputOrderMode::QueryGrouped {
+            rewrite_header_to_unknown_query: true,
+        };
+    }
+    if config.assume_sort_order.as_deref() == Some("coordinate") || config.assume_sorted {
+        return InputOrderMode::Coordinate;
+    }
+    let (sort_order, group_order) = parse_header_order(header);
+    if sort_order.as_deref() == Some("queryname") || group_order.as_deref() == Some("query") {
+        InputOrderMode::QueryGrouped {
+            rewrite_header_to_unknown_query: false,
+        }
+    } else {
+        InputOrderMode::Coordinate
+    }
+}
+
+fn rewrite_header_to_unknown_query_group(header_view: &bam::HeaderView) -> bam::Header {
+    let raw = String::from_utf8_lossy(header_view.as_bytes());
+    let mut out = String::with_capacity(raw.len() + 32);
+    let mut saw_hd = false;
+    for line in raw.lines() {
+        if !saw_hd && line.starts_with("@HD\t") {
+            saw_hd = true;
+            out.push_str("@HD");
+            let mut wrote_so = false;
+            let mut wrote_go = false;
+            for field in line.split('\t').skip(1) {
+                if field.starts_with("SO:") {
+                    out.push_str("\tSO:unknown");
+                    wrote_so = true;
+                } else if field.starts_with("GO:") {
+                    out.push_str("\tGO:query");
+                    wrote_go = true;
+                } else {
+                    out.push('\t');
+                    out.push_str(field);
+                }
+            }
+            if !wrote_so {
+                out.push_str("\tSO:unknown");
+            }
+            if !wrote_go {
+                out.push_str("\tGO:query");
+            }
+            out.push('\n');
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if !saw_hd {
+        let prefixed = format!("@HD\tVN:1.6\tSO:unknown\tGO:query\n{out}");
+        return bam::Header::from_template(&bam::HeaderView::from_bytes(prefixed.as_bytes()));
+    }
+    bam::Header::from_template(&bam::HeaderView::from_bytes(out.as_bytes()))
+}
+
+#[derive(Clone, Copy, Default)]
+struct QueryGroupedDecision {
+    is_duplicate: bool,
+    is_optical_duplicate: bool,
+    duplicate_set_tags: Option<(i32, i32)>,
+}
+
+fn flush_pending_query_mates(
+    pending_mates: &mut Vec<external_mates::PendingMate>,
+    qname: &[u8],
+    fragment_stage: &mut FragmentStage,
+    rg_registry: &ReadGroupRegistry,
+    had_orphan_mates: &mut bool,
+) -> Result<(), ExternalPlanError> {
+    for mate in pending_mates.drain(..) {
+        *had_orphan_mates = true;
+        fragment_stage.push_required_mate(&mate, qname, rg_registry.get(mate.rg_id))?;
+    }
+    Ok(())
+}
+
+fn apply_query_grouped_decision(
+    record: &mut bam::Record,
+    decision: QueryGroupedDecision,
+    config: &MarkDuplicatesConfig,
+    program_groups: &ProgramGroups,
+    writer: &mut bam::Writer,
+) -> Result<(), MarkDuplicatesError> {
+    let mut flags = record.flags() & !DUPLICATE_FLAG;
+    if decision.is_duplicate {
+        flags |= DUPLICATE_FLAG;
+    }
+    if record.flags() != flags {
+        record.set_flags(flags);
+    }
+    let is_primary_mapped = flags & (UNMAPPED_FLAG | SECONDARY_OR_SUPPLEMENTARY_FLAGS) == 0;
+    if config.tag_duplicate_set_members
+        && !config.remove_duplicates
+        && is_primary_mapped
+        && let Some((size, index)) = decision.duplicate_set_tags
+    {
+        replace_i32_aux(record, b"DS", size)?;
+        replace_i32_aux(record, b"DI", index)?;
+    }
+    write_bam_record(
+        record,
+        decision.is_optical_duplicate,
+        config,
+        program_groups,
+        writer,
+    )
+}
+
+fn write_query_grouped_plan_records(
+    reader: &mut bam::Reader,
+    decisions: &mut DecisionStoreReplay<'_>,
+    ordinal: &mut u64,
+    config: &MarkDuplicatesConfig,
+    program_groups: &ProgramGroups,
+    writer: &mut bam::Writer,
+) -> Result<(), MarkDuplicatesError> {
+    let mut active_qname = Vec::<u8>::new();
+    let mut has_active = false;
+    let mut active_decision = QueryGroupedDecision::default();
+    let mut record = bam::Record::new();
+
+    while let Some(result) = reader.read(&mut record) {
+        result?;
+        if !has_active || record.qname() != active_qname.as_slice() {
+            active_qname.clear();
+            active_qname.extend_from_slice(record.qname());
+            has_active = true;
+            active_decision = decisions.decision_for_template_ordinal(*ordinal)?;
+        }
+        apply_query_grouped_decision(&mut record, active_decision, config, program_groups, writer)?;
+        *ordinal = (*ordinal)
+            .checked_add(1)
+            .ok_or(MarkDuplicatesError::TooManyRecords)?;
+    }
+    Ok(())
+}
+
+enum DecisionStoreReplay<'a> {
+    Bitset(DecisionBitset),
+    Stream {
+        reader: &'a mut BufReader<File>,
+        next_duplicate: Option<(u64, ExternalDecision)>,
+    },
+}
+
+impl DecisionStoreReplay<'_> {
+    fn decision_for_template_ordinal(
+        &mut self,
+        ordinal: u64,
+    ) -> Result<QueryGroupedDecision, ExternalPlanError> {
+        match self {
+            Self::Bitset(bitset) => {
+                let (is_duplicate, is_optical_duplicate) = bitset.get(ordinal);
+                Ok(QueryGroupedDecision {
+                    is_duplicate,
+                    is_optical_duplicate,
+                    duplicate_set_tags: None,
+                })
+            }
+            Self::Stream {
+                reader,
+                next_duplicate,
+            } => {
+                let mut result = QueryGroupedDecision::default();
+                if let Some((duplicate_ordinal, decision)) = *next_duplicate {
+                    if duplicate_ordinal < ordinal {
+                        return Err(ExternalPlanError::DecisionOrdinalsNotMonotonic);
+                    }
+                    if duplicate_ordinal == ordinal {
+                        result.is_duplicate = decision.flags & EXTERNAL_DECISION_DUPLICATE != 0;
+                        result.is_optical_duplicate = result.is_duplicate
+                            && (decision.flags & EXTERNAL_DECISION_OPTICAL != 0);
+                        result.duplicate_set_tags = decision
+                            .duplicate_set_size
+                            .zip(decision.duplicate_set_index);
+                        *next_duplicate = read_external_duplicate_decision(reader)?;
+                    }
+                }
+                Ok(result)
+            }
+        }
+    }
+}
+
+fn run_external_query_grouped_plan(
+    config: &MarkDuplicatesConfig,
+    rewrite_header_to_unknown_query: bool,
+) -> Result<MarkDuplicatesSummary, MarkDuplicatesError> {
     let read_name_parser = ReadNameLocationParser::from_config(config)?;
     let processing_config = ExternalDuplicateProcessingConfig {
         config,
@@ -462,7 +677,278 @@ fn try_run_external_plan(
         || config.read_two_barcode_tag.is_some();
 
     let first_input = &config.inputs[0];
+    let mut reader = open_markdup_reader(config, first_input)?;
+    let mut library_registry = LibraryRegistry::new();
+    let input_library_lookup = library_lookup(reader.header(), &mut library_registry)?;
+    let library = library_registry
+        .summary(input_library_lookup.first_library_id)
+        .library
+        .clone();
+    let mut header = if rewrite_header_to_unknown_query {
+        rewrite_header_to_unknown_query_group(reader.header())
+    } else {
+        bam::Header::from_template(reader.header())
+    };
+    let mut summary = MarkDuplicatesSummary {
+        library,
+        unpaired_reads_examined: 0,
+        read_pairs_examined: 0,
+        paired_records_examined: 0,
+        secondary_or_supplementary_records: 0,
+        unpaired_duplicate_records: 0,
+        duplicate_pair_records: 0,
+        read_pair_optical_duplicates: 0,
+        unmapped_records: 0,
+        duplicate_set_histogram: BTreeMap::new(),
+    };
+    let temporary = external_plan_tempdir(config)?;
+    let pair_bytes = EXTERNAL_MARKDUP_MAX_BYTES_IN_RAM / 4 * 3;
+    let mut pair_sorter = external_unordered_sorter_with_bytes(
+        temporary.path(),
+        "turbo-picard-markdup-pair",
+        pair_bytes,
+    )?;
+    let mut fragment_stage = FragmentStage::new(external_unordered_sorter(
+        temporary.path(),
+        "turbo-picard-markdup-fragment",
+    )?);
+    let mut rg_registry = ReadGroupRegistry::default();
+    let mut record_count = 0_u64;
+    let mut program_groups_seen = ProgramGroupsSeen::default();
+    let mut current_qname = Vec::<u8>::new();
+    let mut has_template = false;
+    let mut template_first_ordinal = 0_u64;
+    let mut pending_mates = Vec::<external_mates::PendingMate>::new();
+    let mut pair_key_buf = Vec::with_capacity(64);
+    let mut pair_payload_buf = Vec::with_capacity(128);
+    let mut had_orphan_mates = false;
+    let mut record = bam::Record::new();
+
+    while let Some(result) = reader.read(&mut record) {
+        result?;
+        program_groups_seen.observe(&record);
+        let flag = record.flags() & !DUPLICATE_FLAG;
+        if record.flags() != flag {
+            record.set_flags(flag);
+        }
+        let ordinal = record_count;
+        record_count = record_count
+            .checked_add(1)
+            .ok_or(MarkDuplicatesError::TooManyRecords)?;
+
+        if !has_template || record.qname() != current_qname.as_slice() {
+            if has_template {
+                flush_pending_query_mates(
+                    &mut pending_mates,
+                    &current_qname,
+                    &mut fragment_stage,
+                    &rg_registry,
+                    &mut had_orphan_mates,
+                )?;
+            }
+            current_qname.clear();
+            current_qname.extend_from_slice(record.qname());
+            has_template = true;
+            template_first_ordinal = ordinal;
+        }
+
+        let (rg_id, library_id) =
+            record_rg_and_library(&record, &input_library_lookup, &mut rg_registry);
+
+        if flag & UNMAPPED_FLAG != 0 {
+            summary.unmapped_records += 1;
+            library_registry.summary_mut(library_id).unmapped_records += 1;
+            continue;
+        }
+        if flag & SECONDARY_OR_SUPPLEMENTARY_FLAGS != 0 {
+            summary.secondary_or_supplementary_records += 1;
+            library_registry
+                .summary_mut(library_id)
+                .secondary_or_supplementary_records += 1;
+            continue;
+        }
+
+        if duplicate_candidate_is_pair(flag) {
+            summary.paired_records_examined += 1;
+            library_registry
+                .summary_mut(library_id)
+                .paired_records_examined += 1;
+            if flag & FIRST_IN_PAIR_FLAG != 0 {
+                summary.read_pairs_examined += 1;
+                library_registry.summary_mut(library_id).read_pairs_examined += 1;
+            }
+            let incoming = external_mates::PendingMate {
+                ordinal: template_first_ordinal,
+                library_id,
+                rg_id,
+                flags: flag,
+                reference_id: record.tid(),
+                position: record.pos(),
+                mate_reference_id: record.mtid(),
+                unclipped_position: unclipped_record_position(&record),
+                quality_score: quality_score(&record),
+                barcode: if barcodes_enabled {
+                    external_barcode_values(&record, config)
+                } else {
+                    ExternalBarcodeValues::empty()
+                },
+            };
+            let mate_index = pending_mates.iter().position(|mate| {
+                mate.rg_id == rg_id
+                    && matches!(
+                        (mate.flags & 0xc0, incoming.flags & 0xc0),
+                        (0x40, 0x80) | (0x80, 0x40)
+                    )
+            });
+            if let Some(index) = mate_index {
+                let first = pending_mates.remove(index);
+                external_mates::push_compact_pair(
+                    &first,
+                    &incoming,
+                    &current_qname,
+                    &read_name_parser,
+                    barcodes_enabled,
+                    &mut pair_sorter,
+                    &mut pair_key_buf,
+                    &mut pair_payload_buf,
+                )?;
+            } else {
+                pending_mates.push(incoming);
+            }
+        } else {
+            summary.unpaired_reads_examined += 1;
+            library_registry
+                .summary_mut(library_id)
+                .unpaired_reads_examined += 1;
+            let plan = external_plan_record(template_first_ordinal, &record, library_id, config);
+            fragment_stage.push_required(&plan)?;
+        }
+    }
+    drop(reader);
+
+    if has_template {
+        flush_pending_query_mates(
+            &mut pending_mates,
+            &current_qname,
+            &mut fragment_stage,
+            &rg_registry,
+            &mut had_orphan_mates,
+        )?;
+    }
+    if !config.quiet {
+        eprintln!(
+            "MarkDuplicates: using query-grouped external-sort plan ({record_count} records)"
+        );
+    }
+    if summary.unpaired_reads_examined == 0 && !had_orphan_mates {
+        fragment_stage.release();
+    }
+    let mut decision_store = DecisionStore::new(record_count, config, temporary.path())?;
+    let has_fragments = fragment_stage.has_sorter();
+
+    process_compact_pair_groups(
+        pair_sorter,
+        &mut decision_store,
+        &mut summary,
+        &mut library_registry,
+        &processing_config,
+        &rg_registry,
+        barcodes_enabled,
+        has_fragments.then_some(&mut fragment_stage),
+    )?;
+    if let Some(fragment_sorter) = fragment_stage.take_sorter() {
+        process_external_duplicate_groups_with_store(
+            fragment_sorter,
+            &mut decision_store,
+            &mut summary,
+            &mut library_registry,
+            false,
+            &processing_config,
+            None,
+        )?;
+    }
+
+    let program_groups = chain_program_groups(&mut header, &program_groups_seen, config);
+    let mut writer = open_markdup_writer(config, &config.output, &header)?;
+    let mut replay_ordinal = 0_u64;
+    let mut replay_reader = open_markdup_reader(config, first_input)?;
+    match decision_store {
+        DecisionStore::Bitset(bitset) => {
+            let mut replay = DecisionStoreReplay::Bitset(bitset);
+            write_query_grouped_plan_records(
+                &mut replay_reader,
+                &mut replay,
+                &mut replay_ordinal,
+                config,
+                &program_groups,
+                &mut writer,
+            )?;
+        }
+        DecisionStore::External(decision_sorter) => {
+            let decision_path = temporary.path().join("duplicate-ordinals.bin");
+            write_external_duplicate_ordinals(*decision_sorter, &decision_path)?;
+            let mut decisions = BufReader::new(File::open(&decision_path)?);
+            let next_duplicate = read_external_duplicate_decision(&mut decisions)?;
+            let mut replay = DecisionStoreReplay::Stream {
+                reader: &mut decisions,
+                next_duplicate,
+            };
+            write_query_grouped_plan_records(
+                &mut replay_reader,
+                &mut replay,
+                &mut replay_ordinal,
+                config,
+                &program_groups,
+                &mut writer,
+            )?;
+            if let DecisionStoreReplay::Stream {
+                next_duplicate: Some(_),
+                ..
+            } = replay
+            {
+                return Err(ExternalPlanError::DecisionOrdinalExceedsReplay.into());
+            }
+        }
+    }
+    if replay_ordinal != record_count {
+        return Err(MarkDuplicatesError::ReplayCountDiffersFromExternalPlan);
+    }
+    drop(writer);
+
+    finish_markdup_output(config, &library_registry)?;
+    Ok(summary)
+}
+
+fn try_run_external_plan(
+    config: &MarkDuplicatesConfig,
+) -> Result<Option<MarkDuplicatesSummary>, MarkDuplicatesError> {
+    if !supports_external_markdup_plan(config) {
+        return Ok(None);
+    }
+
+    let first_input = &config.inputs[0];
     let reader = open_markdup_reader(config, first_input)?;
+    if let InputOrderMode::QueryGrouped {
+        rewrite_header_to_unknown_query,
+    } = detect_input_order_mode(reader.header(), config)
+    {
+        drop(reader);
+        if config.inputs.len() != 1 {
+            return Ok(None);
+        }
+        return run_external_query_grouped_plan(config, rewrite_header_to_unknown_query).map(Some);
+    }
+
+    let read_name_parser = ReadNameLocationParser::from_config(config)?;
+    let processing_config = ExternalDuplicateProcessingConfig {
+        config,
+        read_name_parser: &read_name_parser,
+        track_duplicate_set_histogram: tracks_duplicate_set_histogram(config),
+    };
+    let barcodes_enabled = config.barcode_tag.is_some()
+        || config.read_one_barcode_tag.is_some()
+        || config.read_two_barcode_tag.is_some();
+
     let mut library_registry = LibraryRegistry::new();
     let first_library_lookup = library_lookup(reader.header(), &mut library_registry)?;
     let library = library_registry
@@ -2252,6 +2738,12 @@ fn try_run_small_single_bam_compact_plan(
     }
 
     let mut reader = open_markdup_reader(config, &config.inputs[0])?;
+    if !matches!(
+        detect_input_order_mode(reader.header(), config),
+        InputOrderMode::Coordinate
+    ) {
+        return Ok(None);
+    }
     if read_group_ids(reader.header()).len() > 1 {
         return Ok(None);
     }
