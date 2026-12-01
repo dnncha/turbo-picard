@@ -166,7 +166,9 @@ fn doctor_reports_runtime_and_fallback_state() {
         .stdout(predicate::str::contains(format!(
             "fallback_command={}",
             fallback.display()
-        )));
+        )))
+        .stdout(predicate::str::contains("tmp_dir="))
+        .stdout(predicate::str::contains("markdup_tmp_dir_estimate="));
 }
 
 #[test]
