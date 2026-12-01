@@ -305,7 +305,7 @@ fn markduplicates_config_errors_are_visible() {
                 "I=in.bam",
                 "O=out.bam",
                 "M=metrics.txt",
-                "ASSUME_SORT_ORDER=queryname",
+                "ASSUME_SORT_ORDER=unsorted",
             ],
         ),
         (
@@ -372,7 +372,7 @@ fn markduplicates_config_errors_are_visible() {
         invalid boolean: error invalid boolean for MarkDuplicates argument QUIET: yes
         unsupported option: error unsupported MarkDuplicates argument: NOT_AN_OPTION
         unsupported scoring strategy: error unsupported MarkDuplicates argument: DUPLICATE_SCORING_STRATEGY=OTHER
-        unsupported sort order: error unsupported MarkDuplicates argument: ASSUME_SORT_ORDER=queryname
+        unsupported sort order: error unsupported MarkDuplicates argument: ASSUME_SORT_ORDER=unsorted
         invalid read-name regex: error unsupported MarkDuplicates argument: READ_NAME_REGEX=^[^:]+:(\d+):(\d+)$
         invalid tagging policy: error unsupported MarkDuplicates argument: TAGGING_POLICY=Some
         invalid tag name: error unsupported MarkDuplicates argument: BARCODE_TAG=TOO_LONG

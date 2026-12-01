@@ -325,3 +325,29 @@ fn rejects_out_of_range_compression_level() {
         MarkDuplicatesConfigError::UnsupportedOption("COMPRESSION_LEVEL=10".to_string())
     );
 }
+
+#[test]
+fn accepts_assume_sort_order_queryname_and_rejects_unsorted() {
+    let args = vec![
+        "I=in.bam".to_string(),
+        "O=out.bam".to_string(),
+        "M=metrics.txt".to_string(),
+        "ASSUME_SORT_ORDER=queryname".to_string(),
+    ];
+    let parsed = normalize_picard_args(&args).expect("arguments parse");
+    let config = MarkDuplicatesConfig::try_from_args(&parsed).expect("config validates");
+    assert_eq!(config.assume_sort_order.as_deref(), Some("queryname"));
+
+    let bad_args = vec![
+        "I=in.bam".to_string(),
+        "O=out.bam".to_string(),
+        "M=metrics.txt".to_string(),
+        "ASSUME_SORT_ORDER=unsorted".to_string(),
+    ];
+    let bad_parsed = normalize_picard_args(&bad_args).expect("arguments parse");
+    let err = MarkDuplicatesConfig::try_from_args(&bad_parsed).unwrap_err();
+    assert_eq!(
+        err,
+        MarkDuplicatesConfigError::UnsupportedOption("ASSUME_SORT_ORDER=unsorted".to_string())
+    );
+}
