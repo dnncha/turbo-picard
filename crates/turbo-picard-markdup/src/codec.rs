@@ -4,13 +4,14 @@ use crate::{
 };
 use rust_htslib::bam;
 use turbo_picard_core::markdup_config::MarkDuplicatesConfig;
+use turbo_picard_core::spill_codec;
 
 pub(crate) const EXTERNAL_DECISION_OPTICAL: u8 = 0x01;
 pub(crate) const EXTERNAL_DECISION_DUPLICATE: u8 = 0x02;
 pub(crate) const EXTERNAL_DECISION_SET_MEMBERS: u8 = 0x04;
 pub(crate) const EXTERNAL_DECISION_PAYLOAD_BYTES: usize = 1 + (2 * size_of::<i32>());
 const EXTERNAL_DECISION_ABSENT_TAG: i32 = i32::MIN;
-pub(crate) const COMPACT_PAIR_HEADER_LEN: usize = 41;
+pub(crate) const COMPACT_PAIR_HEADER_LEN: usize = 17;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ExternalDecision {
@@ -104,7 +105,8 @@ pub(crate) struct CompactPairHeader<'a> {
     pub(crate) rg_id: u32,
     pub(crate) combined_score: u64,
     pub(crate) first_is_left: bool,
-    pub(crate) qname: &'a [u8],
+    pub(crate) qname_hash: u64,
+    pub(crate) optical_coords: Option<(i16, i16, i16)>,
     pub(crate) barcodes_tail: &'a [u8],
 }
 
@@ -462,15 +464,20 @@ pub(crate) fn encode_pending_mate_into(
     barcodes_enabled: bool,
 ) {
     payload.clear();
-    payload.extend_from_slice(&mate.ordinal.to_le_bytes());
-    payload.extend_from_slice(&mate.library_id.to_le_bytes());
-    payload.extend_from_slice(&mate.rg_id.to_le_bytes());
+    spill_codec::write_varint_u64(payload, mate.ordinal);
+    spill_codec::write_varint_u64(payload, u64::from(mate.library_id));
+    spill_codec::write_varint_u64(payload, u64::from(mate.rg_id));
     payload.extend_from_slice(&mate.flags.to_le_bytes());
-    payload.extend_from_slice(&mate.reference_id.to_le_bytes());
-    payload.extend_from_slice(&mate.position.to_le_bytes());
-    payload.extend_from_slice(&mate.mate_reference_id.to_le_bytes());
-    payload.extend_from_slice(&mate.unclipped_position.to_le_bytes());
-    payload.extend_from_slice(&mate.quality_score.to_le_bytes());
+    spill_codec::write_varint_u64(
+        payload,
+        spill_codec::zigzag_encode_i64(i64::from(mate.reference_id)),
+    );
+    spill_codec::write_varint_u64(payload, spill_codec::zigzag_encode_i64(mate.position));
+    let mate_ref_delta = i64::from(mate.mate_reference_id) - i64::from(mate.reference_id);
+    spill_codec::write_varint_u64(payload, spill_codec::zigzag_encode_i64(mate_ref_delta));
+    let unclipped_delta = mate.unclipped_position.wrapping_sub(mate.position);
+    spill_codec::write_varint_u64(payload, spill_codec::zigzag_encode_i64(unclipped_delta));
+    spill_codec::write_varint_u64(payload, mate.quality_score);
     if barcodes_enabled {
         encode_external_barcode_values(payload, &mate.barcode);
     }
@@ -482,15 +489,24 @@ pub(crate) fn decode_pending_mate_into(
     out: &mut PendingMate,
 ) -> Result<(), ExternalPlanError> {
     let mut offset = 0usize;
-    out.ordinal = read_external_u64(payload, &mut offset)?;
-    out.library_id = read_external_u32(payload, &mut offset)?;
-    out.rg_id = read_external_u32(payload, &mut offset)?;
+    out.ordinal = read_external_varint(payload, &mut offset)?;
+    out.library_id = u32::try_from(read_external_varint(payload, &mut offset)?)
+        .map_err(|_| ExternalPlanError::PayloadLengthOverflow)?;
+    out.rg_id = u32::try_from(read_external_varint(payload, &mut offset)?)
+        .map_err(|_| ExternalPlanError::ReadGroupKeyTooLarge)?;
     out.flags = read_external_u16(payload, &mut offset)?;
-    out.reference_id = read_external_i32(payload, &mut offset)?;
-    out.position = read_external_i64(payload, &mut offset)?;
-    out.mate_reference_id = read_external_i32(payload, &mut offset)?;
-    out.unclipped_position = read_external_i64(payload, &mut offset)?;
-    out.quality_score = read_external_u64(payload, &mut offset)?;
+    let reference_id = spill_codec::zigzag_decode_i64(read_external_varint(payload, &mut offset)?);
+    out.reference_id =
+        i32::try_from(reference_id).map_err(|_| ExternalPlanError::PayloadLengthOverflow)?;
+    out.position = spill_codec::zigzag_decode_i64(read_external_varint(payload, &mut offset)?);
+    let mate_ref_delta =
+        spill_codec::zigzag_decode_i64(read_external_varint(payload, &mut offset)?);
+    out.mate_reference_id = i32::try_from(reference_id.saturating_add(mate_ref_delta))
+        .map_err(|_| ExternalPlanError::PayloadLengthOverflow)?;
+    let unclipped_delta =
+        spill_codec::zigzag_decode_i64(read_external_varint(payload, &mut offset)?);
+    out.unclipped_position = out.position.wrapping_add(unclipped_delta);
+    out.quality_score = read_external_varint(payload, &mut offset)?;
     if barcodes_enabled {
         out.barcode.primary =
             decode_borrowed_external_barcode(payload, &mut offset)?.map(<[u8]>::to_vec);
@@ -513,52 +529,72 @@ pub(crate) fn append_compact_pair(
     payload: &mut Vec<u8>,
     first: &PendingMate,
     second: &PendingMate,
-    qname: &[u8],
+    qname_hash: u64,
+    optical_coords: Option<(i16, i16, i16)>,
     first_is_left: bool,
     barcodes_enabled: bool,
 ) {
     payload.clear();
-    payload.extend_from_slice(&first.ordinal.to_le_bytes());
-    payload.extend_from_slice(&second.ordinal.to_le_bytes());
+    let meta = u8::from(first_is_left) | (u8::from(optical_coords.is_some()) << 1);
+    payload.push(meta);
+    spill_codec::write_varint_u64(payload, first.ordinal);
+    let delta = second.ordinal.wrapping_sub(first.ordinal).cast_signed();
+    spill_codec::write_varint_u64(payload, spill_codec::zigzag_encode_i64(delta));
     payload.extend_from_slice(&first.flags.to_le_bytes());
     payload.extend_from_slice(&second.flags.to_le_bytes());
-    payload.extend_from_slice(&first.library_id.to_le_bytes());
-    payload.extend_from_slice(&first.rg_id.to_le_bytes());
-    payload.extend_from_slice(
-        &first
-            .quality_score
-            .saturating_add(second.quality_score)
-            .to_le_bytes(),
+    spill_codec::write_varint_u64(payload, u64::from(first.rg_id));
+    spill_codec::write_varint_u64(
+        payload,
+        first.quality_score.saturating_add(second.quality_score),
     );
-    payload.push(u8::from(first_is_left));
-    payload.extend_from_slice(&u32::try_from(qname.len()).unwrap_or(u32::MAX).to_le_bytes());
-    payload.extend_from_slice(qname);
+    payload.extend_from_slice(&qname_hash.to_le_bytes());
+    if let Some((tile, x, y)) = optical_coords {
+        payload.extend_from_slice(&tile.to_le_bytes());
+        payload.extend_from_slice(&x.to_le_bytes());
+        payload.extend_from_slice(&y.to_le_bytes());
+    }
     if barcodes_enabled {
         encode_external_barcode_values(payload, &first.barcode);
         encode_external_barcode_values(payload, &second.barcode);
     }
 }
 
-pub(crate) fn decode_compact_pair_header(
-    payload: &[u8],
+pub(crate) fn decode_compact_pair_header<'a>(
+    key: &[u8],
+    payload: &'a [u8],
     barcodes_enabled: bool,
-) -> Result<CompactPairHeader<'_>, ExternalPlanError> {
+) -> Result<CompactPairHeader<'a>, ExternalPlanError> {
+    let library_bytes = key.get(..4).ok_or(ExternalPlanError::TruncatedPayload)?;
+    let library_id = u32::from_be_bytes([
+        library_bytes[0],
+        library_bytes[1],
+        library_bytes[2],
+        library_bytes[3],
+    ]);
     let mut offset = 0usize;
-    let first_ordinal = read_external_u64(payload, &mut offset)?;
-    let second_ordinal = read_external_u64(payload, &mut offset)?;
+    let meta = read_external_u8(payload, &mut offset)?;
+    if meta & !0b11 != 0 {
+        return Err(ExternalPlanError::InvalidTemplateMarker);
+    }
+    let first_is_left = meta & 0b01 != 0;
+    let has_optical_coords = meta & 0b10 != 0;
+    let first_ordinal = read_external_varint(payload, &mut offset)?;
+    let ordinal_delta = spill_codec::zigzag_decode_i64(read_external_varint(payload, &mut offset)?);
+    let second_ordinal = first_ordinal.wrapping_add(ordinal_delta.cast_unsigned());
     let first_flags = read_external_u16(payload, &mut offset)?;
     let second_flags = read_external_u16(payload, &mut offset)?;
-    let library_id = read_external_u32(payload, &mut offset)?;
-    let rg_id = read_external_u32(payload, &mut offset)?;
-    let combined_score = read_external_u64(payload, &mut offset)?;
-    let first_is_left = match read_external_u8(payload, &mut offset)? {
-        0 => false,
-        1 => true,
-        _ => return Err(ExternalPlanError::InvalidTemplateMarker),
+    let rg_id = u32::try_from(read_external_varint(payload, &mut offset)?)
+        .map_err(|_| ExternalPlanError::ReadGroupKeyTooLarge)?;
+    let combined_score = read_external_varint(payload, &mut offset)?;
+    let qname_hash = read_external_u64(payload, &mut offset)?;
+    let optical_coords = if has_optical_coords {
+        let tile = read_external_i16(payload, &mut offset)?;
+        let x = read_external_i16(payload, &mut offset)?;
+        let y = read_external_i16(payload, &mut offset)?;
+        Some((tile, x, y))
+    } else {
+        None
     };
-    let qname_len = usize::try_from(read_external_u32(payload, &mut offset)?)
-        .map_err(|_| ExternalPlanError::QnameLengthTooLarge)?;
-    let qname = read_external_bytes(payload, &mut offset, qname_len)?;
     let barcodes_tail = &payload[offset..];
     if !barcodes_enabled && !barcodes_tail.is_empty() {
         return Err(ExternalPlanError::TrailingPayloadBytes);
@@ -572,7 +608,8 @@ pub(crate) fn decode_compact_pair_header(
         rg_id,
         combined_score,
         first_is_left,
-        qname,
+        qname_hash,
+        optical_coords,
         barcodes_tail,
     })
 }
@@ -780,11 +817,22 @@ fn read_external_bytes<'a>(
     Ok(bytes)
 }
 
+fn read_external_varint(payload: &[u8], offset: &mut usize) -> Result<u64, ExternalPlanError> {
+    spill_codec::read_varint_u64(payload, offset).map_err(|_| ExternalPlanError::TruncatedPayload)
+}
+
 fn read_external_u8(payload: &[u8], offset: &mut usize) -> Result<u8, ExternalPlanError> {
     let &[byte] = read_external_bytes(payload, offset, 1)? else {
         return Err(ExternalPlanError::TruncatedPayload);
     };
     Ok(byte)
+}
+
+fn read_external_i16(payload: &[u8], offset: &mut usize) -> Result<i16, ExternalPlanError> {
+    let mut bytes = [0_u8; 2];
+    let length = bytes.len();
+    bytes.copy_from_slice(read_external_bytes(payload, offset, length)?);
+    Ok(i16::from_le_bytes(bytes))
 }
 
 fn read_external_u16(payload: &[u8], offset: &mut usize) -> Result<u16, ExternalPlanError> {
@@ -876,6 +924,41 @@ mod tests {
         encode_pending_mate_into(&mut buf, &mate, false);
         decode_pending_mate_into(&buf, false, &mut decoded).unwrap();
         assert_eq!(decoded.barcode, ExternalBarcodeValues::empty());
+    }
+
+    #[test]
+    fn compact_pair_header_round_trips_coords_barcodes_and_deltas() {
+        let first = sample_mate(500, 1, 200);
+        let mut second = sample_mate(120, 1, 450);
+        second.flags = 0x93;
+        let mut key = Vec::new();
+        let first_is_left = compact_pair_key_into(&mut key, &first, &second, false);
+
+        for coords in [None, Some((1101, -500, 32_767))] {
+            for barcodes in [false, true] {
+                let mut payload = Vec::new();
+                append_compact_pair(
+                    &mut payload,
+                    &first,
+                    &second,
+                    0xdead_beef_cafe_babe,
+                    coords,
+                    first_is_left,
+                    barcodes,
+                );
+                let header = decode_compact_pair_header(&key, &payload, barcodes).unwrap();
+                assert_eq!(header.first_ordinal, 500);
+                assert_eq!(header.second_ordinal, 120);
+                assert_eq!(header.first_flags, 0x41);
+                assert_eq!(header.second_flags, 0x93);
+                assert_eq!(header.library_id, 7);
+                assert_eq!(header.rg_id, 2);
+                assert_eq!(header.combined_score, 2400);
+                assert_eq!(header.first_is_left, first_is_left);
+                assert_eq!(header.qname_hash, 0xdead_beef_cafe_babe);
+                assert_eq!(header.optical_coords, coords);
+            }
+        }
     }
 
     #[test]

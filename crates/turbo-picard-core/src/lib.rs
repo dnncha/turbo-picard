@@ -9,4 +9,5 @@ pub mod picard_args;
 pub mod sort_error;
 
 pub mod merge_tree;
+pub mod spill_codec;
 mod temp_runs;

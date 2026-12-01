@@ -494,6 +494,10 @@ fn run_doctor(program_name: &str) {
             "enabled"
         }
     );
+    println!("tmp_dir={}", env::temp_dir().display());
+    println!(
+        "markdup_tmp_dir_estimate=~0.3-0.5x input BAM size (~15-25 GB for 30x WGS with compressed external-sort spills)"
+    );
 }
 
 fn run_capabilities(args: &[String]) -> Result<(), CommandError> {

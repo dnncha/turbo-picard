@@ -1,5 +1,6 @@
 use crate::merge_tree::MergeTree;
 use crate::sort_error::SortError;
+use crate::spill_codec;
 use crate::temp_runs::OwnedRuns;
 use std::cmp::Ordering;
 use std::fs::{self, File, OpenOptions};
@@ -14,6 +15,12 @@ const DEFAULT_MAX_RECORDS: usize = 500_000;
 const DEFAULT_MAX_BYTES: usize = 256 * 1024 * 1024;
 const DEFAULT_MERGE_FAN_IN: usize = 32;
 const PARALLEL_SORT_THRESHOLD: usize = 16_384;
+const COMPRESSED_RUN_MAGIC: [u8; 4] = *b"TPZ1";
+const COMPRESSED_FLAG_OMIT_ORDINAL: u8 = 0x01;
+const COMPRESSED_BLOCK_RAW_BYTES: usize = 64 * 1024;
+const MAX_COMPRESSED_BLOCK_BYTES: usize = 256 * 1024 * 1024;
+const CODEC_RAW: u8 = 0;
+const CODEC_LZ4: u8 = 1;
 
 #[derive(Debug, Clone)]
 pub struct ExternalSortConfig {
@@ -23,6 +30,8 @@ pub struct ExternalSortConfig {
     pub merge_fan_in: usize,
     pub threads: usize,
     pub prefix: String,
+    pub compress_runs: bool,
+    pub stable_order: bool,
 }
 
 impl ExternalSortConfig {
@@ -34,6 +43,8 @@ impl ExternalSortConfig {
             merge_fan_in: DEFAULT_MERGE_FAN_IN,
             threads: 1,
             prefix: "turbo-picard-sort".to_string(),
+            compress_runs: false,
+            stable_order: true,
         }
     }
 }
@@ -170,7 +181,7 @@ impl ExternalSorter {
             self.metrics.max_estimated_bytes =
                 self.metrics.max_estimated_bytes.max(estimated_bytes);
             if self.entries.len() >= self.config.max_records_in_ram.max(1)
-                || estimated_bytes >= budget
+                || estimated_bytes > budget
             {
                 self.spill_current_run()?;
                 if self
@@ -279,8 +290,7 @@ impl ExternalSorter {
         self.metrics.max_resident_records =
             self.metrics.max_resident_records.max(self.entries.len());
         self.metrics.max_estimated_bytes = self.metrics.max_estimated_bytes.max(estimated_bytes);
-        if self.entries.len() >= self.config.max_records_in_ram.max(1) || estimated_bytes >= budget
-        {
+        if self.entries.len() >= self.config.max_records_in_ram.max(1) || estimated_bytes > budget {
             self.spill_current_run()?;
             if self
                 .arena
@@ -314,10 +324,12 @@ impl ExternalSorter {
         self.arena = Vec::new();
         self.entries = Vec::new();
         let mut runs = std::mem::take(&mut self.runs);
+        let compress_runs = self.config.compress_runs;
         while runs.len() > self.config.merge_fan_in.max(2) {
             runs = self.merge_pass(&runs)?;
         }
-        let merge_result = merge_runs_parts(&runs, |item| emit(&item.key, &item.payload));
+        let merge_result =
+            merge_runs_parts(&runs, compress_runs, |item| emit(&item.key, &item.payload));
         for run in runs {
             let _ = self.owned_runs.remove(&run);
         }
@@ -348,10 +360,11 @@ impl ExternalSorter {
         self.arena = Vec::new();
         self.entries = Vec::new();
         let mut runs = std::mem::take(&mut self.runs);
+        let compress_runs = self.config.compress_runs;
         while runs.len() > self.config.merge_fan_in.max(2) {
             runs = self.merge_pass(&runs)?;
         }
-        let merge_result = merge_runs_parts(&runs, |item| {
+        let merge_result = merge_runs_parts(&runs, compress_runs, |item| {
             emit(SortItem::new(
                 item.key.clone(),
                 item.ordinal,
@@ -377,7 +390,17 @@ impl ExternalSorter {
             sort_entries(&mut self.entries, &self.arena, self.config.threads);
         }
         let path = self.create_run_path()?;
-        let bytes = write_run(&path, &self.entries, &self.arena)?;
+        let bytes = if self.config.compress_runs {
+            write_compressed_run(
+                &path,
+                &self.entries,
+                &self.arena,
+                self.config.threads,
+                !self.config.stable_order,
+            )?
+        } else {
+            write_run(&path, &self.entries, &self.arena)?
+        };
         self.metrics.bytes_written = self.metrics.bytes_written.saturating_add(bytes);
         self.metrics.spills += 1;
         self.metrics.run_count += 1;
@@ -390,6 +413,8 @@ impl ExternalSorter {
 
     fn merge_pass(&mut self, runs: &[PathBuf]) -> Result<Vec<PathBuf>, SortError> {
         let fan_in = self.config.merge_fan_in.max(2);
+        let compress_runs = self.config.compress_runs;
+        let omit_ordinal = !self.config.stable_order;
         let mut merged = Vec::new();
         for chunk in runs.chunks(fan_in) {
             if chunk.len() == 1 {
@@ -397,7 +422,7 @@ impl ExternalSorter {
                 continue;
             }
             let output = self.create_run_path()?;
-            let bytes = merge_runs_to_file(chunk, &output)?;
+            let bytes = merge_runs_to_file(chunk, &output, compress_runs, omit_ordinal)?;
             self.metrics.bytes_written = self.metrics.bytes_written.saturating_add(bytes);
             self.metrics.run_count += 1;
             merged.push(output);
@@ -584,27 +609,505 @@ fn read_item(reader: &mut impl Read) -> Result<Option<SortItem>, SortError> {
     }
 }
 
-fn merge_runs_to_file(runs: &[PathBuf], output: &Path) -> Result<u64, SortError> {
-    let mut writer = BufWriter::with_capacity(SORT_IO_BUFFER_BYTES, File::create(output)?);
-    let mut bytes = 0_u64;
-    merge_runs_parts(runs, |item| {
-        bytes += write_item_parts(&mut writer, &item.key, item.ordinal, &item.payload)?;
+struct CompressedRunReader {
+    reader: BufReader<File>,
+    omit_ordinal: bool,
+    raw_block: Vec<u8>,
+    offset: usize,
+    prev_key: Vec<u8>,
+    compressed_buf: Vec<u8>,
+}
+
+impl CompressedRunReader {
+    fn open(path: &Path) -> Result<Self, SortError> {
+        let mut reader = BufReader::with_capacity(SORT_IO_BUFFER_BYTES, File::open(path)?);
+        let mut header = [0_u8; 5];
+        reader.read_exact(&mut header)?;
+        if header[..4] != COMPRESSED_RUN_MAGIC || (header[4] & !COMPRESSED_FLAG_OMIT_ORDINAL) != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid compressed sort run header",
+            )
+            .into());
+        }
+        Ok(Self {
+            reader,
+            omit_ordinal: header[4] & COMPRESSED_FLAG_OMIT_ORDINAL != 0,
+            raw_block: Vec::new(),
+            offset: 0,
+            prev_key: Vec::new(),
+            compressed_buf: Vec::new(),
+        })
+    }
+
+    fn read_next_block(&mut self) -> Result<bool, SortError> {
+        let mut raw_len_bytes = [0_u8; 4];
+        self.reader.read_exact(&mut raw_len_bytes)?;
+        let raw_len = u32::from_le_bytes(raw_len_bytes) as usize;
+        if raw_len == 0 {
+            let mut trailing = [0_u8; 1];
+            if self.reader.read(&mut trailing)? != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "trailing bytes after compressed sort run end marker",
+                )
+                .into());
+            }
+            return Ok(false);
+        }
+        if raw_len > MAX_COMPRESSED_BLOCK_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid compressed sort block length",
+            )
+            .into());
+        }
+        let mut frame_tail = [0_u8; 5];
+        self.reader.read_exact(&mut frame_tail)?;
+        let stored_len =
+            u32::from_le_bytes([frame_tail[0], frame_tail[1], frame_tail[2], frame_tail[3]])
+                as usize;
+        let codec = frame_tail[4];
+        match codec {
+            CODEC_RAW => {
+                if stored_len != raw_len {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "raw block length mismatch",
+                    )
+                    .into());
+                }
+                self.raw_block.resize(raw_len, 0);
+                self.reader.read_exact(&mut self.raw_block)?;
+            }
+            CODEC_LZ4 => {
+                if stored_len == 0 || stored_len > raw_len {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "compressed block length invalid",
+                    )
+                    .into());
+                }
+                self.compressed_buf.resize(stored_len, 0);
+                self.reader.read_exact(&mut self.compressed_buf)?;
+                spill_codec::decompress_block(&self.compressed_buf, raw_len, &mut self.raw_block)?;
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unknown compressed block codec",
+                )
+                .into());
+            }
+        }
+        self.offset = 0;
+        self.prev_key.clear();
+        Ok(true)
+    }
+
+    fn read_item_into(&mut self, item: &mut SortItem) -> Result<bool, SortError> {
+        while self.offset == self.raw_block.len() {
+            if !self.read_next_block()? {
+                return Ok(false);
+            }
+        }
+        let shared = usize::try_from(spill_codec::read_varint_u64(
+            &self.raw_block,
+            &mut self.offset,
+        )?)
+        .map_err(|_| SortError::PayloadTooLarge)?;
+        let suffix_len = usize::try_from(spill_codec::read_varint_u64(
+            &self.raw_block,
+            &mut self.offset,
+        )?)
+        .map_err(|_| SortError::PayloadTooLarge)?;
+        let payload_len = usize::try_from(spill_codec::read_varint_u64(
+            &self.raw_block,
+            &mut self.offset,
+        )?)
+        .map_err(|_| SortError::PayloadTooLarge)?;
+        item.ordinal = if self.omit_ordinal {
+            0
+        } else {
+            spill_codec::read_varint_u64(&self.raw_block, &mut self.offset)?
+        };
+        if shared > self.prev_key.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid prefix key compression offset",
+            )
+            .into());
+        }
+        let suffix_end = self
+            .offset
+            .checked_add(suffix_len)
+            .ok_or(SortError::PayloadTooLarge)?;
+        let payload_end = suffix_end
+            .checked_add(payload_len)
+            .ok_or(SortError::PayloadTooLarge)?;
+        if payload_end > self.raw_block.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated compressed sort item",
+            )
+            .into());
+        }
+
+        let key_len = shared
+            .checked_add(suffix_len)
+            .ok_or(SortError::PayloadTooLarge)?;
+        item.key.resize(key_len, 0);
+        item.key[..shared].copy_from_slice(&self.prev_key[..shared]);
+        item.key[shared..key_len].copy_from_slice(&self.raw_block[self.offset..suffix_end]);
+
+        item.payload.resize(payload_len, 0);
+        item.payload
+            .copy_from_slice(&self.raw_block[suffix_end..payload_end]);
+
+        self.prev_key.clear();
+        self.prev_key.extend_from_slice(&item.key);
+        self.offset = payload_end;
+        Ok(true)
+    }
+}
+
+struct CompressedBlockFrame {
+    raw_len: u32,
+    codec: u8,
+    bytes: Vec<u8>,
+}
+
+struct CompressedRunWriter {
+    writer: BufWriter<File>,
+    omit_ordinal: bool,
+    raw_block: Vec<u8>,
+    compressed_buf: Vec<u8>,
+    prev_key: Vec<u8>,
+    bytes_written: u64,
+}
+
+impl CompressedRunWriter {
+    fn create(path: &Path, omit_ordinal: bool) -> Result<Self, SortError> {
+        let mut writer = BufWriter::with_capacity(SORT_IO_BUFFER_BYTES, File::create(path)?);
+        let header = [
+            COMPRESSED_RUN_MAGIC[0],
+            COMPRESSED_RUN_MAGIC[1],
+            COMPRESSED_RUN_MAGIC[2],
+            COMPRESSED_RUN_MAGIC[3],
+            u8::from(omit_ordinal),
+        ];
+        writer.write_all(&header)?;
+        Ok(Self {
+            writer,
+            omit_ordinal,
+            raw_block: Vec::with_capacity(COMPRESSED_BLOCK_RAW_BYTES),
+            compressed_buf: Vec::with_capacity(COMPRESSED_BLOCK_RAW_BYTES),
+            prev_key: Vec::new(),
+            bytes_written: header.len() as u64,
+        })
+    }
+
+    fn write_item(&mut self, key: &[u8], ordinal: u64, payload: &[u8]) -> Result<(), SortError> {
+        let approx_item_len = 8_usize
+            .saturating_add(key.len())
+            .saturating_add(payload.len());
+        if !self.raw_block.is_empty()
+            && self.raw_block.len().saturating_add(approx_item_len) > COMPRESSED_BLOCK_RAW_BYTES
+        {
+            self.flush_block()?;
+        }
+        encode_compressed_item(
+            &mut self.raw_block,
+            &mut self.prev_key,
+            key,
+            payload,
+            ordinal,
+            self.omit_ordinal,
+        );
+        if self.raw_block.len() >= COMPRESSED_BLOCK_RAW_BYTES {
+            self.flush_block()?;
+        }
         Ok(())
-    })?;
+    }
+
+    fn flush_block(&mut self) -> Result<(), SortError> {
+        if self.raw_block.is_empty() {
+            return Ok(());
+        }
+        let raw_len =
+            u32::try_from(self.raw_block.len()).map_err(|_| SortError::PayloadTooLarge)?;
+        spill_codec::compress_block(&self.raw_block, &mut self.compressed_buf);
+        let (codec, stored) = if !self.compressed_buf.is_empty()
+            && self.compressed_buf.len() < self.raw_block.len()
+        {
+            (CODEC_LZ4, self.compressed_buf.as_slice())
+        } else {
+            (CODEC_RAW, self.raw_block.as_slice())
+        };
+        let written = write_compressed_frame(&mut self.writer, raw_len, codec, stored)?;
+        self.bytes_written = self.bytes_written.saturating_add(written);
+        self.raw_block.clear();
+        self.prev_key.clear();
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<u64, SortError> {
+        self.flush_block()?;
+        self.writer.write_all(&0_u32.to_le_bytes())?;
+        self.bytes_written = self.bytes_written.saturating_add(4);
+        self.writer.flush()?;
+        Ok(self.bytes_written)
+    }
+}
+
+fn encode_compressed_item(
+    raw: &mut Vec<u8>,
+    prev_key: &mut Vec<u8>,
+    key: &[u8],
+    payload: &[u8],
+    ordinal: u64,
+    omit_ordinal: bool,
+) {
+    let shared = spill_codec::common_prefix_len(prev_key, key);
+    spill_codec::write_varint_u64(raw, shared as u64);
+    spill_codec::write_varint_u64(raw, (key.len() - shared) as u64);
+    spill_codec::write_varint_u64(raw, payload.len() as u64);
+    if !omit_ordinal {
+        spill_codec::write_varint_u64(raw, ordinal);
+    }
+    raw.extend_from_slice(&key[shared..]);
+    raw.extend_from_slice(payload);
+    prev_key.clear();
+    prev_key.extend_from_slice(key);
+}
+
+fn write_compressed_frame(
+    writer: &mut impl Write,
+    raw_len: u32,
+    codec: u8,
+    stored: &[u8],
+) -> Result<u64, SortError> {
+    let stored_len = u32::try_from(stored.len()).map_err(|_| SortError::PayloadTooLarge)?;
+    let mut frame_header = [0_u8; 9];
+    frame_header[..4].copy_from_slice(&raw_len.to_le_bytes());
+    frame_header[4..8].copy_from_slice(&stored_len.to_le_bytes());
+    frame_header[8] = codec;
+    writer.write_all(&frame_header)?;
+    writer.write_all(stored)?;
+    Ok(9_u64 + u64::from(stored_len))
+}
+
+fn build_compressed_block_frame(
+    entries: &[ArenaEntry],
+    arena: &[u8],
+    omit_ordinal: bool,
+    raw: &mut Vec<u8>,
+    compressed: &mut Vec<u8>,
+    prev_key: &mut Vec<u8>,
+) -> Result<(u32, u8), SortError> {
+    raw.clear();
+    prev_key.clear();
+    for entry in entries {
+        encode_compressed_item(
+            raw,
+            prev_key,
+            entry.key(arena),
+            entry.payload(arena),
+            entry.ordinal,
+            omit_ordinal,
+        );
+    }
+    let raw_len = u32::try_from(raw.len()).map_err(|_| SortError::PayloadTooLarge)?;
+    spill_codec::compress_block(raw, compressed);
+    let codec = if !compressed.is_empty() && compressed.len() < raw.len() {
+        CODEC_LZ4
+    } else {
+        CODEC_RAW
+    };
+    Ok((raw_len, codec))
+}
+
+fn write_compressed_run(
+    path: &Path,
+    entries: &[ArenaEntry],
+    arena: &[u8],
+    threads: usize,
+    omit_ordinal: bool,
+) -> Result<u64, SortError> {
+    let mut writer = BufWriter::with_capacity(SORT_IO_BUFFER_BYTES, File::create(path)?);
+    let header = [
+        COMPRESSED_RUN_MAGIC[0],
+        COMPRESSED_RUN_MAGIC[1],
+        COMPRESSED_RUN_MAGIC[2],
+        COMPRESSED_RUN_MAGIC[3],
+        u8::from(omit_ordinal),
+    ];
+    writer.write_all(&header)?;
+    let mut bytes_written = header.len() as u64;
+
+    let mut ranges = Vec::new();
+    let mut start = 0_usize;
+    let mut approx_bytes = 0_usize;
+    for (index, entry) in entries.iter().enumerate() {
+        let est = 8_usize
+            .saturating_add(entry.key_len as usize)
+            .saturating_add(entry.payload_len as usize);
+        if index > start && approx_bytes.saturating_add(est) > COMPRESSED_BLOCK_RAW_BYTES {
+            ranges.push(start..index);
+            start = index;
+            approx_bytes = 0;
+        }
+        approx_bytes = approx_bytes.saturating_add(est);
+    }
+    if start < entries.len() {
+        ranges.push(start..entries.len());
+    }
+
+    let worker_threads = threads.max(1);
+    if worker_threads <= 1 || ranges.len() < 2 {
+        let mut raw = Vec::with_capacity(COMPRESSED_BLOCK_RAW_BYTES);
+        let mut compressed = Vec::with_capacity(COMPRESSED_BLOCK_RAW_BYTES);
+        let mut prev_key = Vec::new();
+        for range in ranges {
+            let (raw_len, codec) = build_compressed_block_frame(
+                &entries[range],
+                arena,
+                omit_ordinal,
+                &mut raw,
+                &mut compressed,
+                &mut prev_key,
+            )?;
+            let stored = if codec == CODEC_LZ4 {
+                compressed.as_slice()
+            } else {
+                raw.as_slice()
+            };
+            bytes_written = bytes_written.saturating_add(write_compressed_frame(
+                &mut writer,
+                raw_len,
+                codec,
+                stored,
+            )?);
+        }
+    } else {
+        let batch_size = worker_threads.saturating_mul(2).max(2);
+        for batch in ranges.chunks(batch_size) {
+            let results: Vec<Result<CompressedBlockFrame, SortError>> =
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = batch
+                        .iter()
+                        .map(|range| {
+                            let slice = &entries[range.clone()];
+                            scope.spawn(move || {
+                                let mut raw = Vec::with_capacity(COMPRESSED_BLOCK_RAW_BYTES);
+                                let mut compressed = Vec::with_capacity(COMPRESSED_BLOCK_RAW_BYTES);
+                                let mut prev_key = Vec::new();
+                                let (raw_len, codec) = build_compressed_block_frame(
+                                    slice,
+                                    arena,
+                                    omit_ordinal,
+                                    &mut raw,
+                                    &mut compressed,
+                                    &mut prev_key,
+                                )?;
+                                let bytes = if codec == CODEC_LZ4 { compressed } else { raw };
+                                Ok(CompressedBlockFrame {
+                                    raw_len,
+                                    codec,
+                                    bytes,
+                                })
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|handle| {
+                            handle.join().unwrap_or_else(|_| {
+                                Err(SortError::Sink(
+                                    "block compression worker failed".to_string(),
+                                ))
+                            })
+                        })
+                        .collect()
+                });
+            for frame_result in results {
+                let frame = frame_result?;
+                bytes_written = bytes_written.saturating_add(write_compressed_frame(
+                    &mut writer,
+                    frame.raw_len,
+                    frame.codec,
+                    &frame.bytes,
+                )?);
+            }
+        }
+    }
+
+    writer.write_all(&0_u32.to_le_bytes())?;
+    bytes_written = bytes_written.saturating_add(4);
     writer.flush()?;
-    Ok(bytes)
+    Ok(bytes_written)
+}
+
+enum RunReader {
+    Raw(BufReader<File>),
+    Compressed(Box<CompressedRunReader>),
+}
+
+impl RunReader {
+    fn open(path: &Path, compressed: bool) -> Result<Self, SortError> {
+        if compressed {
+            Ok(Self::Compressed(Box::new(CompressedRunReader::open(path)?)))
+        } else {
+            Ok(Self::Raw(BufReader::with_capacity(
+                SORT_IO_BUFFER_BYTES,
+                File::open(path)?,
+            )))
+        }
+    }
+
+    fn read_item_into(&mut self, item: &mut SortItem) -> Result<bool, SortError> {
+        match self {
+            Self::Raw(reader) => read_item_into(reader, item),
+            Self::Compressed(reader) => reader.read_item_into(item),
+        }
+    }
+}
+
+fn merge_runs_to_file(
+    runs: &[PathBuf],
+    output: &Path,
+    compressed: bool,
+    omit_ordinal: bool,
+) -> Result<u64, SortError> {
+    if compressed {
+        let mut writer = CompressedRunWriter::create(output, omit_ordinal)?;
+        merge_runs_parts(runs, true, |item| {
+            writer.write_item(&item.key, item.ordinal, &item.payload)
+        })?;
+        writer.finish()
+    } else {
+        let mut writer = BufWriter::with_capacity(SORT_IO_BUFFER_BYTES, File::create(output)?);
+        let mut bytes = 0_u64;
+        merge_runs_parts(runs, false, |item| {
+            bytes += write_item_parts(&mut writer, &item.key, item.ordinal, &item.payload)?;
+            Ok(())
+        })?;
+        writer.flush()?;
+        Ok(bytes)
+    }
 }
 
 fn merge_runs_parts(
     runs: &[PathBuf],
+    compressed: bool,
     mut emit: impl FnMut(&SortItem) -> Result<(), SortError>,
 ) -> Result<(), SortError> {
     let mut readers = Vec::with_capacity(runs.len());
     let mut heads = Vec::with_capacity(runs.len());
     for path in runs {
-        let mut reader = BufReader::with_capacity(SORT_IO_BUFFER_BYTES, File::open(path)?);
+        let mut reader = RunReader::open(path, compressed)?;
         let mut head = SortItem::new(Vec::new(), 0, Vec::new());
-        if read_item_into(&mut reader, &mut head)? {
+        if reader.read_item_into(&mut head)? {
             heads.push(Some(head));
         } else {
             heads.push(None);
@@ -616,7 +1119,7 @@ fn merge_runs_parts(
         let mut keep = true;
         if let Some(item) = heads[reader_index].as_mut() {
             emit(item)?;
-            keep = read_item_into(&mut readers[reader_index], item)?;
+            keep = readers[reader_index].read_item_into(item)?;
         }
         if !keep {
             heads[reader_index] = None;
@@ -860,5 +1363,176 @@ mod tests {
             }
             fs::remove_dir(&dir).unwrap();
         }
+    }
+
+    #[test]
+    fn compressed_runs_round_trip_with_multi_pass_merge_and_threads() {
+        for threads in [1_usize, 4] {
+            for stable_order in [true, false] {
+                let dir = test_dir(&format!("sort-compressed-{threads}-{stable_order}"));
+                let _ = fs::remove_dir_all(&dir);
+                let mut config = ExternalSortConfig::new(&dir);
+                config.threads = threads;
+                config.compress_runs = true;
+                config.stable_order = stable_order;
+                config.max_records_in_ram = 900;
+                config.merge_fan_in = 3;
+                let mut sorter = ExternalSorter::new(config).unwrap();
+
+                let mut state = 1_u64;
+                let mut expected = Vec::with_capacity(8000);
+                for ordinal in 0..8000_u64 {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1);
+                    let bucket = state % 600;
+                    let mut key = Vec::with_capacity(28);
+                    key.extend_from_slice(&0_u32.to_be_bytes());
+                    key.extend_from_slice(&bucket.to_be_bytes());
+                    key.extend_from_slice(&(ordinal / 4).to_be_bytes());
+                    let payload = format!(
+                        "LH001:22:FLOW:1:1101:{}:{}",
+                        1000 + (ordinal % 97),
+                        2000 + (ordinal % 113)
+                    )
+                    .into_bytes();
+                    sorter.push_slice(&key, &payload).unwrap();
+                    expected.push((key, ordinal, payload));
+                }
+                expected.sort();
+
+                let mut observed = Vec::with_capacity(expected.len());
+                let metrics = sorter
+                    .finish_into(|item| {
+                        observed.push((item.key, item.ordinal, item.payload));
+                        Ok(())
+                    })
+                    .unwrap();
+                assert!(metrics.spills >= 8);
+                assert_eq!(observed.len(), expected.len());
+                for ((obs_k, obs_ord, obs_p), (exp_k, exp_ord, exp_p)) in
+                    observed.iter().zip(&expected)
+                {
+                    assert_eq!(obs_k, exp_k);
+                    assert_eq!(obs_p, exp_p);
+                    if stable_order {
+                        assert_eq!(obs_ord, exp_ord);
+                    } else {
+                        assert_eq!(*obs_ord, 0);
+                    }
+                }
+                assert!(fs::read_dir(&dir).unwrap().next().is_none());
+                fs::remove_dir(&dir).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn compressed_runs_reduce_spill_bytes_at_least_3x_on_illumina_pairs() {
+        let mut raw_written = 0_u64;
+        let mut compressed_written = 0_u64;
+        for compress in [false, true] {
+            let dir = test_dir(&format!("sort-compress-ratio-{compress}"));
+            let _ = fs::remove_dir_all(&dir);
+            let mut config = ExternalSortConfig::new(&dir);
+            config.max_records_in_ram = 2500;
+            config.merge_fan_in = 8;
+            config.compress_runs = compress;
+            config.stable_order = false;
+            config.threads = 2;
+            let mut sorter = ExternalSorter::new(config).unwrap();
+            for index in 0..10_000_u64 {
+                let mut key = Vec::with_capacity(30);
+                key.extend_from_slice(&0_u32.to_be_bytes());
+                key.extend_from_slice(&(1_000_000_u64 + (index / 2) * 3).to_be_bytes());
+                key.extend_from_slice(&(1_000_350_u64 + (index / 2) * 3).to_be_bytes());
+                key.extend_from_slice(&[0_u8, 0, 0, 0, 0]);
+                let mut payload = Vec::with_capacity(42);
+                payload.extend_from_slice(&(index * 2).to_le_bytes());
+                payload.extend_from_slice(&(index * 2 + 1).to_le_bytes());
+                payload.extend_from_slice(&[0_u8; 26]);
+                sorter.push_slice(&key, &payload).unwrap();
+            }
+            let metrics = sorter.finish_slices(|_, _| Ok(())).unwrap();
+            if compress {
+                compressed_written = metrics.bytes_written;
+            } else {
+                raw_written = metrics.bytes_written;
+            }
+            fs::remove_dir(&dir).unwrap();
+        }
+        assert!(
+            compressed_written * 3 < raw_written,
+            "expected >3x smaller compressed runs: compressed={compressed_written}, raw={raw_written}"
+        );
+    }
+
+    #[test]
+    fn compressed_run_rejects_truncation_at_every_byte_boundary() {
+        let dir = test_dir("sort-compressed-truncate");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.run");
+        let mut writer = CompressedRunWriter::create(&path, false).unwrap();
+        for idx in 0..150_u64 {
+            let key = format!("chr1:{:06}", idx / 2).into_bytes();
+            let payload = format!("payload-{idx:04}-repeated-data").into_bytes();
+            writer.write_item(&key, idx, &payload).unwrap();
+        }
+        writer.finish().unwrap();
+
+        let full = fs::read(&path).unwrap();
+        for cut in 0..full.len() {
+            let trunc_path = dir.join("trunc.run");
+            fs::write(&trunc_path, &full[..cut]).unwrap();
+            let read_res = (|| -> Result<usize, SortError> {
+                let mut reader = CompressedRunReader::open(&trunc_path)?;
+                let mut item = SortItem::new(Vec::new(), 0, Vec::new());
+                let mut count = 0_usize;
+                while reader.read_item_into(&mut item)? {
+                    count += 1;
+                }
+                Ok(count)
+            })();
+            assert!(
+                read_res.is_err(),
+                "accepted truncation at byte {cut} of {}",
+                full.len()
+            );
+        }
+        let mut reader = CompressedRunReader::open(&path).unwrap();
+        let mut item = SortItem::new(Vec::new(), 0, Vec::new());
+        let mut count = 0_usize;
+        while reader.read_item_into(&mut item).unwrap() {
+            count += 1;
+        }
+        assert_eq!(count, 150);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn budget_capacity_match_does_not_degrade_into_single_item_spills() {
+        let dir = test_dir("sort-no-single-item-spill-cliff");
+        let _ = fs::remove_dir_all(&dir);
+        let mut config = ExternalSortConfig::new(&dir);
+        config.max_records_in_ram = 500_000;
+        config.max_bytes_in_ram = 512 * 1024;
+        config.merge_fan_in = 64;
+        config.compress_runs = true;
+        config.stable_order = false;
+        let mut sorter = ExternalSorter::new(config).unwrap();
+        let key = [0_u8; 33];
+        let payload = [7_u8; 27];
+        for _ in 0..20_000 {
+            sorter.push_slice(&key, &payload).unwrap();
+        }
+        let metrics = sorter.finish_slices(|_, _| Ok(())).unwrap();
+        assert!(
+            metrics.spills <= 8,
+            "expected batched spills without single-item spill cliff, got {} spills",
+            metrics.spills
+        );
+        assert!(fs::read_dir(&dir).unwrap().next().is_none());
+        fs::remove_dir(&dir).unwrap();
     }
 }

@@ -22,5 +22,7 @@ printf '%s\n' "$output" | grep -q '^policy=cpu$'
 printf '%s\n' "$output" | grep -q '^htslib_worker_threads=2$'
 printf '%s\n' "$output" | grep -q "^fallback_command=$fallback$"
 printf '%s\n' "$output" | grep -q '^auto_fallback=enabled$'
+printf '%s\n' "$output" | grep -q '^tmp_dir='
+printf '%s\n' "$output" | grep -q '^markdup_tmp_dir_estimate='
 
 echo "doctor parity check passed"

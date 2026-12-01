@@ -12,7 +12,7 @@ use crate::duplicate_candidate_is_pair;
 use crate::fragment_taint::bloom_positions;
 use crate::{
     ExternalPlanError, ExternalSorter, FragmentStage, HashMap, LibraryId, MarkDuplicatesConfig,
-    ReadGroupRegistry,
+    ReadGroupRegistry, ReadNameLocationParser, compact_qname_hash,
 };
 use rust_htslib::bam;
 
@@ -121,6 +121,7 @@ impl CompactMateCache {
         unclipped_position: i64,
         quality_score: u64,
         config: &MarkDuplicatesConfig,
+        read_name_parser: &ReadNameLocationParser,
         qnames: &mut ExternalSorter,
         pairs: &mut ExternalSorter,
     ) -> Result<(), ExternalPlanError> {
@@ -181,6 +182,7 @@ impl CompactMateCache {
                 &first,
                 &second,
                 qname,
+                read_name_parser,
                 self.barcodes_enabled,
                 pairs,
                 &mut self.pair_key_scratch,
@@ -280,10 +282,15 @@ fn pending_mate_bytes(key: &[u8], mate: &PendingMate) -> usize {
         .saturating_add(mate.barcode.read_two.as_ref().map_or(0, Vec::capacity))
 }
 
-fn push_compact_pair(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "hot-path pair encoder reuses caller scratch buffers and precomputes optical coordinates"
+)]
+pub(super) fn push_compact_pair(
     first: &PendingMate,
     second: &PendingMate,
     qname: &[u8],
+    read_name_parser: &ReadNameLocationParser,
     barcodes_enabled: bool,
     pairs: &mut ExternalSorter,
     key_buf: &mut Vec<u8>,
@@ -296,11 +303,14 @@ fn push_compact_pair(
         return Err(ExternalPlanError::MatesNotComplementary);
     }
     let first_is_left = compact_pair_key_into(key_buf, first, second, barcodes_enabled);
+    let qname_hash = compact_qname_hash(qname);
+    let optical_coords = read_name_parser.coordinates_i16(qname);
     append_compact_pair(
         payload_buf,
         first,
         second,
-        qname,
+        qname_hash,
+        optical_coords,
         first_is_left,
         barcodes_enabled,
     );
@@ -314,6 +324,7 @@ pub(super) fn finish_spilled_compact(
     pairs: &mut ExternalSorter,
     mut fragments: Option<&mut FragmentStage>,
     rg_registry: &ReadGroupRegistry,
+    read_name_parser: &ReadNameLocationParser,
     barcodes_enabled: bool,
 ) -> Result<(), ExternalPlanError> {
     let mut pending_key = Vec::<u8>::new();
@@ -344,6 +355,7 @@ pub(super) fn finish_spilled_compact(
                     &first,
                     &scratch_mate,
                     &key[4..],
+                    read_name_parser,
                     barcodes_enabled,
                     pairs,
                     &mut pair_key_buf,
@@ -914,6 +926,7 @@ mod tests {
                     rec.pos(),
                     100,
                     &config,
+                    &ReadNameLocationParser::Default,
                     &mut qnames,
                     &mut pairs,
                 )
@@ -925,6 +938,7 @@ mod tests {
             &mut pairs,
             Some(&mut fragments),
             &rg_registry,
+            &ReadNameLocationParser::Default,
             false,
         )
         .unwrap();
