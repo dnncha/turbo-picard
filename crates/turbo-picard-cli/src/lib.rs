@@ -11438,7 +11438,8 @@ impl QualityYieldSummary {
     fn to_picard_text(&self) -> String {
         let read_length = self.total_bases.checked_div(self.total_reads).unwrap_or(0);
         format!(
-            "## METRICS CLASS\tpicard.analysis.CollectQualityYieldMetrics$QualityYieldMetrics\n\
+            "# CollectQualityYieldMetrics\n\
+             ## METRICS CLASS\tpicard.analysis.CollectQualityYieldMetrics$QualityYieldMetrics\n\
              TOTAL_READS\tPF_READS\tREAD_LENGTH\tTOTAL_BASES\tPF_BASES\tQ20_BASES\tPF_Q20_BASES\tQ30_BASES\tPF_Q30_BASES\tQ20_EQUIVALENT_YIELD\tPF_Q20_EQUIVALENT_YIELD\n\
              {}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             self.total_reads,
@@ -12341,7 +12342,7 @@ impl QualityScoreDistributionSummary {
         {
             return String::new();
         }
-        let mut output = String::new();
+        let mut output = String::from("# QualityScoreDistribution\n");
         output.push_str("## HISTOGRAM\tjava.lang.Byte\n");
         if self.has_original {
             output.push_str("QUALITY\tCOUNT_OF_Q\tCOUNT_OF_OQ\n");
@@ -13486,7 +13487,7 @@ impl MeanQualityByCycleSummary {
         {
             return String::new();
         }
-        let mut output = String::new();
+        let mut output = String::from("# MeanQualityByCycle\n");
         output.push_str("## HISTOGRAM\tjava.lang.Integer\n");
         if self.original_records == 0 {
             output.push_str("CYCLE\tMEAN_QUALITY\n");

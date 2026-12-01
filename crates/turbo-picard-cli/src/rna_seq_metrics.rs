@@ -1782,7 +1782,8 @@ fn reject_unsupported_args(args: &PicardArgs) -> Result<(), CommandError> {
 }
 
 fn format_metrics_output(units: &[FinishedUnit]) -> String {
-    let mut out = String::from("## METRICS CLASS\tpicard.analysis.RnaSeqMetrics\n");
+    let mut out =
+        String::from("# CollectRnaSeqMetrics\n## METRICS CLASS\tpicard.analysis.RnaSeqMetrics\n");
     out.push_str(HEADER_COLUMNS);
     out.push('\n');
 
