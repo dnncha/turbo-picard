@@ -7,8 +7,8 @@ includes a ``CITATION.cff`` file and Zenodo metadata so GitHub, Zenodo, and
 citation tools can produce a standard software citation.
 
 Use the Zenodo DOI for the archived release you actually used. The latest
-Zenodo archive documented here is ``v0.1.22`` at
-https://doi.org/10.5281/zenodo.24519043 (concept DOI:
+Zenodo archive documented here is ``v0.1.23`` at
+https://doi.org/10.5281/zenodo.24734376 (concept DOI:
 https://doi.org/10.5281/zenodo.20541927). Check the archive version before
 citing a later GitHub or PyPI release.
 
