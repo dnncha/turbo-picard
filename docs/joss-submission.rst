@@ -11,8 +11,8 @@ CI history, and 30x WGS parity evidence in place.
 Before submitting through the JOSS form:
 
 * Confirm the intended public release is archived and citable. The latest Zenodo
-  archive documented here is ``v0.1.22``, DOI:
-  https://doi.org/10.5281/zenodo.24519043 (concept DOI:
+  archive documented here is ``v0.1.23``, DOI:
+  https://doi.org/10.5281/zenodo.24734376 (concept DOI:
   https://doi.org/10.5281/zenodo.20541927). Confirm an archive for a later
   release before describing its DOI as current.
 * Confirm the repository still satisfies the current JOSS pre-review gates:
@@ -41,7 +41,7 @@ Before submitting through the JOSS form:
 
   * repository: ``https://github.com/dnncha/turbo-picard``
   * paper path: ``paper/paper.md``
-  * archive DOI: ``10.5281/zenodo.24519043``
+  * archive DOI: ``10.5281/zenodo.24734376``
   * conflict of interest: none, unless that changes before submission
   * related publications: none, unless a Bioinformatics/BMC/preprint submission
     exists by then

@@ -32,9 +32,9 @@ flags, so existing workflows can evaluate and adopt a faster implementation one
 step at a time.
 
 The project is deliberately not presented as a full replacement for all of
-Picard. As of `v0.1.22`, `turbo-picard` provides native or scoped-native
-implementations for 35 Picard commands plus 6 discovery and verification
-utilities (`doctor`, `capabilities`, `explain`, `trial`, `mcp`, and
+Picard. As of `v0.1.23`, `turbo-picard` provides native or scoped-native
+implementations for 35 Picard commands plus 7 discovery and verification
+utilities (`doctor`, `capabilities`, `explain`, `trial`, `verify`, `mcp`, and
 `AccelerationStatus`), while transparently delegating the remaining 86 Picard
 commands (or unsupported options) to an upstream Picard installation when
 configured. Unsupported commands fail clearly when no fallback runtime is
@@ -131,7 +131,7 @@ The project is early in community adoption and does not yet claim broad
 third-party cohort validation or published downstream biological discoveries.
 Its immediate practical contribution is an open, parity-guarded Rust toolkit
 with ready-to-use Nextflow, WDL, and Snakemake starters and an archived,
-citable software release via the Zenodo archive for version 0.1.22
+citable software release via the Zenodo archive for version 0.1.23
 [@turbo-picard-zenodo].
 
 # AI usage disclosure
