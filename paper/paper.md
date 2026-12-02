@@ -6,6 +6,7 @@ tags:
   - sequencing
   - SAM
   - BAM
+  - CRAM
   - VCF
   - Rust
 authors:
@@ -15,138 +16,179 @@ authors:
 affiliations:
   - name: Independent researcher
     index: 1
-date: 30 November 2026
+date: 2 December 2026
 bibliography: paper.bib
 ---
 
 # Summary
 
-`turbo-picard` is a command-line toolkit for accelerating selected Picard-style
-steps in high-throughput sequencing workflows. Picard commands are widely wired
-into Snakemake, Nextflow, WDL, and shell pipelines for sorting alignments,
-marking duplicates, building indexes, converting FASTQ and SAM/BAM/CRAM files,
-and collecting quality-control metrics. `turbo-picard` reimplements core
-high-volume commands in Rust while preserving familiar Picard command names,
-classic `KEY=VALUE` options, and GATK4-style `--kebab-case` and bare boolean
-flags, so existing workflows can evaluate and adopt a faster implementation one
-step at a time.
+`turbo-picard` is a Rust command-line toolkit that accelerates high-volume
+Picard steps in high-throughput sequencing pipelines without altering invocation
+syntax or output schemas. Sequencing workflows routinely invoke Picard inside
+Snakemake [@snakemake], Nextflow [@nextflow], WDL, and shell pipelines to sort
+alignments, mark PCR and optical duplicates, build indexes, convert between
+FASTQ and SAM/BAM/CRAM, manipulate intervals and VCF files, and collect
+quality-control metrics. `turbo-picard` reimplements core bottlenecks natively
+in Rust while accepting Picard subcommand names, classic `KEY=VALUE` options,
+and GATK4-style `--kebab-case` and bare boolean flags, allowing teams to
+evaluate and adopt faster implementations one step at a time.
 
-The project is deliberately not presented as a full replacement for all of
-Picard. As of `v0.1.23`, `turbo-picard` provides native or scoped-native
-implementations for 35 Picard commands plus 7 discovery and verification
-utilities (`doctor`, `capabilities`, `explain`, `trial`, `verify`, `mcp`, and
-`AccelerationStatus`), while transparently delegating the remaining 86 Picard
-commands (or unsupported options) to an upstream Picard installation when
-configured. Unsupported commands fail clearly when no fallback runtime is
-configured. Each command's native scope, fallback scope, and parity test script
-are declared explicitly in `docs/command-matrix.yml` and exposed in
-machine-readable JSON and over Model Context Protocol (`mcp`) stdio.
+The toolkit defines an explicit boundary rather than claiming complete coverage
+of Picard. As of `v0.1.23`, `turbo-picard` ships native or scoped-native
+implementations for 35 Picard commands plus 7 discovery, diagnostic, and
+verification utilities (`doctor`, `capabilities`, `explain`, `trial`, `verify`,
+`mcp`, and `AccelerationStatus`). The remaining 86 Picard 3.4.0 commands, along
+with unsupported flags on scoped-native commands, delegate to a configured
+upstream Picard installation and exit with a clear error when no fallback
+runtime is present. Every command's native scope, fallback scope, and parity
+test script are declared in `docs/command-matrix.yml` and exposed through
+machine-readable JSON subcommands and a Model Context Protocol (`mcp`) stdio
+server published in the MCP Registry (`io.github.dnncha/turbo-picard`).
 
 # Statement of need
 
-Picard is a foundational dependency in research and clinical sequencing
-pipelines [@picard]. Its command-line conventions appear across workflow
-templates, standard operating procedures, and archived analysis methods.
-Replacing one of those steps is therefore both a performance problem and a
-compatibility problem: the faster binary must accept the invocation a pipeline
-already uses, reproduce the outputs and sidecars that downstream tools consume,
-and document precisely where native behavior ends.
+Broad Institute's Picard toolkit [@picard] and GATK [@gatk] remain deeply
+embedded in research and clinical sequencing pipelines. Their subcommand names,
+flag conventions, optional alignment tags, and tabular metric formats appear
+across shared workflow modules, laboratory operating procedures, and archived
+analysis scripts. Replacing one of those steps poses both a performance problem
+and a compatibility problem: a faster binary must accept existing pipeline
+invocations, reproduce alignment records, sidecar files, and metric tables
+consumed downstream by aggregators such as MultiQC [@multiqc], and report exact
+boundaries where native support ends.
 
-Repeated wall-clock time and memory overhead in sequencing workflows commonly
-accumulate in JVM startup, Java heap expansion, single-threaded compression, and
-repeated alignment passes during duplicate marking, coordinate sorting, and
-quality-control metrics collection. `turbo-picard` addresses those bottlenecks
-without forcing workflow authors to rewrite pipeline interfaces or abandon
-Picard's duplicate-selection rules, tag semantics, and metrics schemas. Every
-documented speed claim is tied directly to automated parity verification
-against Picard 3.4.0 and 3.5.0. In the saved 32-command small-fixture suite, all
-32 benchmarked commands pass parity checks; at production whole-genome scale on
-a pinned 30x GRCh38 sample (`HG02675`, `ERR3242389`, 740,367,510 records),
-`MarkDuplicates` and `CollectWgsMetrics` substantially reduce both wall time
-and peak memory while maintaining exact record and metric parity.
+In day-to-day sequencing runs, wall-clock time and memory pressure accumulate
+from Java Virtual Machine startup, Java heap expansion, single-threaded BGZF
+compression, and repeated alignment passes during duplicate marking, coordinate
+sorting, and quality-control collection. Short QC commands spend seconds per
+sample initializing the JVM; genome-scale duplicate marking can consume tens of
+gigabytes of memory and several hours per sample. `turbo-picard` addresses those
+bottlenecks while keeping Picard's duplicate-selection tie-breaks, tag
+semantics, header conventions, and metrics schemas intact.
+
+Every documented speedup is paired with automated differential parity checks
+against upstream Picard 3.4.0 and 3.5.0. In the saved 32-command small-fixture
+suite, all 32 commands pass parity checks with speedups ranging from 22.88x
+(`SetNmMdAndUqTags`) to 272.12x (`NormalizeFasta`), with a median of 99.51x and
+geometric mean of 84.52x driven by both eliminated JVM startup and native
+throughput. On a public 30x GRCh38 whole-genome alignment (`HG02675`,
+`ERR3242389`, 740,367,510 records), `MarkDuplicates` and `CollectWgsMetrics` cut
+wall time by 3.5x to 26x and peak memory by 11x to 97x while matching upstream
+records and metrics.
 
 # State of the field
 
-The underlying alignment and variant file formats are mature and standardized.
-SAM, BAM, and CRAM specifications are maintained through hts-specs [@sam-spec],
-and HTSlib provides the canonical C library for reading, writing, and indexing
-those formats [@htslib]. Broad Institute's Picard remains the Java reference
-toolkit across alignment manipulation, duplicate marking, interval arithmetic,
-and QC metrics [@picard], orchestrated within portable workflow managers such
-as Snakemake and Nextflow [@snakemake; @nextflow].
+Standard sequence alignment and variant formats originated with the SAM
+specification [@sam2009] and evolve alongside SAMtools, BCFtools [@samtools],
+and the canonical HTSlib C library [@htslib]. Broad Institute's Picard remains
+the Java reference implementation for alignment manipulation, duplicate
+marking, interval arithmetic, and sequencing QC [@picard], orchestrated inside
+portable workflow managers such as Snakemake [@snakemake] and Nextflow
+[@nextflow], distributed through Bioconda [@bioconda], and summarized across
+cohorts with MultiQC [@multiqc].
 
-Specialized high-speed tools such as `samtools markdup`, `FastDup`,
-`dupblaster`, and `riker` achieve strong throughput by narrowing scope or
-simplifying output schemas and duplicate-selection tie-breaks. `turbo-picard`
-fills a complementary niche: it sits beside existing tools in Rust [@rust] using
-HTSlib/libdeflate bindings and bounded external sorting, prioritizing exact
-Picard flag, tag, and metric compatibility for the commands teams already invoke.
-An opt-in `picard` shim package is shipped separately from the default
-`turbo-picard` executable so pipelines can evaluate commands side by side
-before swapping defaults.
+Several compiled tools speed up parts of this workload. `samtools markdup`
+[@samtools], Sambamba [@sambamba], and `biobambam` [@biobambam] accelerate
+sorting, indexing, and duplicate marking, while specialized programs such as
+`FastDup`, `dupblaster`, and `riker` push duplicate-marking throughput further
+by narrowing command scope or departing from Picard's tie-breaking rules, tag
+conventions, and metric tables. `turbo-picard` occupies a complementary niche:
+built in Rust [@rust] over HTSlib and libdeflate, it preserves Picard flags,
+tags, headers, and metric formats across 35 commonly invoked commands so
+workflow maintainers do not have to rewrite downstream parsers or re-validate
+changed duplicate definitions. An opt-in `picard` compatibility shim is packaged
+separately from the default `turbo-picard` binary, letting teams benchmark
+commands side by side before swapping entrypoints.
 
 # Software design
 
-The repository is structured as a three-crate Rust workspace.
-`turbo-picard-cli` implements Picard- and GATK4-compatible argument parsing,
-command dispatch, parallel contig/region execution for QC collectors, output
-sidecar generation (`.bai` indexes, MD5 files, summary PDFs), upstream Picard
-fallback delegation, JSON contracts (`capabilities`, `explain`, `trial`,
-`doctor`), and the `mcp` server (`capabilities`, `explain`, `trial`, `doctor`,
-`run`, and isolated `verify`). Shared record utilities, reference caching, and
-BGZF threading policy live in `turbo-picard-core`. `turbo-picard-markdup`
-isolates duplicate marking, including compact read-end metadata, bounded
-external merge-sorting, a coordinate-aware bounded mate cache, optical-family
-detection, and bitset-backed pass-2 replay.
+The codebase is organized as a three-crate Rust workspace (Rust 2024 edition,
+MSRV 1.89) enforcing `#![forbid(unsafe_code)]` across workspace crates and
+denying `unwrap`, `expect`, and `panic` through workspace Clippy lints.
+`turbo-picard-cli` implements Picard and GATK4 argument parsing, command
+dispatch, parallel contig and region execution for QC collectors, output
+sidecars (`.bai` indexes, MD5 files, summary plots), upstream Picard fallback
+delegation, JSON contracts (`capabilities`, `explain`, `trial`, `doctor`),
+isolated differential parity checks (`verify`), and the `mcp` stdio server.
+`turbo-picard-core` holds shared alignment utilities, BGZF threading policy, and
+reference sequence loading, including `Weak`-cached contig sequences shared
+across collectors and large-contig splitting in `CollectMultipleMetrics` so
+parallel metrics runs avoid duplicating reference buffers across threads.
+`turbo-picard-markdup` isolates duplicate marking behind compact read-end
+metadata, bounded external merge-sorting, a coordinate-aware bounded mate cache,
+optical-family detection, and bitset-backed pass-2 replay.
 
-Testing at genome scale uncovered upstream Picard implementation details that
-small synthetic fixtures do not trigger. Matching Picard 3.4.0 across all
-740,367,510 records of 30x `HG02675` required replicating Picard's 16-bit Java
-`short` overflow behavior on tile coordinates exceeding `32,767`, splitting
-duplicate sets into `FR` and `RF` orientations before optical duplicate
-detection, and chaining `@PG` header IDs when inputs already carry a
-`MarkDuplicates` program group. On the same 8-vCPU host setup, `MarkDuplicates`
-ran in 43--59 minutes at 354--355 MB peak RSS versus Picard's 3 hours 30 minutes
-at 34.4 GB (with an open follow-up to reduce temporary disk usage from 99.2 GB
-to match or beat Picard's 23.3 GB), and `CollectWgsMetrics` ran in 5 minutes 8
-seconds at 352 MB RSS versus 2 hours 13 minutes 55 seconds at 4.0 GB with exact
-metric and histogram parity. These whole-genome measurements reflect a single
-public sample across two cloud hosts rather than a multi-cohort validation.
+Version `0.1.23` adds two scaling improvements to `turbo-picard-markdup`. First,
+external-sort spill runs write a pure-safe-Rust LZ4 block-compressed binary
+format (`TPZ1`) and omit raw read names from sorted pair records, reducing spill
+volume while `turbo-picard doctor` inspects temporary-directory capacity and
+estimated spill requirements. Second, a bounded disk-backed two-pass native
+plan handles query-grouped (`GO:query`) and queryname-sorted (`SO:queryname` or
+`ASSUME_SORT_ORDER=queryname`) inputs without unbounded in-memory read grouping,
+preserving upstream Picard duplicate decisions and output record order.
 
-Distribution targets Linux (`x86_64` and `aarch64`) and macOS (`x86_64` and
-`arm64`) via PyPI wheels, Bioconda (`turbo-picard` and `turbo-picard-picard-shim`),
-versioned container images on GHCR, and source builds via Cargo.
+Genome-scale differential testing uncovered upstream Picard 3.4.0 details that
+small synthetic fixtures never exercise. Matching Picard across all 740,367,510
+records of 30x `HG02675` required reproducing 16-bit Java `short` overflow on
+tile coordinates exceeding `32,767`, splitting duplicate sets into `FR` and `RF`
+orientations before optical-duplicate clustering, and chaining `@PG` header IDs
+when inputs already carry a `MarkDuplicates` program group. On 8-vCPU cloud
+hosts with BAM input, `MarkDuplicates` ran in 43--59 minutes at 354--355 MB peak
+RSS versus Picard's 3 hours 30 minutes at 34.4 GB peak RSS, matching all
+79,289,617 duplicates, metric columns, and alignment columns 1--11 MD5 (with
+chromosome 21 validation across 11,405,002 records confirming exact `DT`, `DS`,
+`DI`, and `PG` tags). `CollectWgsMetrics` finished in 5 minutes 8 seconds at
+352 MB RSS versus 2 hours 13 minutes 55 seconds at 4.0 GB RSS with exact metric
+and histogram parity. On CRAM input for the same sample, where Picard 3.5.0
+failed on unmapped `.crai` slice handling, `turbo-picard` completed
+`CollectWgsMetrics` in 4 minutes 53 seconds (689 MB RSS) and `MarkDuplicates` in
+41 minutes 44 seconds (1.06 GB RSS). These whole-genome measurements reflect a
+single public genome across two cloud hosts rather than a multi-cohort study.
+The 99.2 GB temporary-disk footprint measured during the 23 November 2026 30x
+BAM run (versus Picard's 23.3 GB) also predates the `TPZ1` LZ4 spill compression
+and compact pair encoding landed in `v0.1.23`; those changes are verified by
+unit and parity tests and await a fresh 30x whole-genome rerun.
+
+Continuous integration verifies generated metrics from all 12 Picard-compatible
+collectors against MultiQC 1.35 [@multiqc], confirming that each Picard
+submodule parses non-empty data and that `ValidateSamFile` reports a passing
+status. Prebuilt binaries target Linux (`x86_64`, `aarch64`) and macOS
+(`x86_64`, `arm64`) via PyPI wheels and source distribution, versioned GHCR
+containers (`ghcr.io/dnncha/turbo-picard:0.1.23`), Bioconda (`turbo-picard` and
+`turbo-picard-picard-shim`, with `0.1.15` published on the channel and `0.1.23`
+under upstream review) [@bioconda], and Cargo source builds.
 
 # Research impact statement
 
 `turbo-picard` gives bioinformatics engineers and core-facility maintainers a
-low-risk path to cut compute time and memory pressure on slow Picard steps
-without losing auditability. Rather than betting an entire pipeline on a new
-executable, a workflow owner can run `turbo-picard` beside upstream Picard on
-representative BAM, CRAM, or VCF inputs, verify exact parity of downstream
-records, tags, indexes, and metrics, and retain a reproducible trial record
+low-risk path to reduce wall time and memory pressure on slow Picard steps
+without losing auditability. Rather than switching a pipeline all at once, a
+workflow maintainer can run `turbo-picard verify` or `turbo-picard trial` beside
+upstream Picard on representative BAM, CRAM, or VCF inputs, confirm exact parity
+of records, tags, indexes, and metrics, and retain a reproducible trial record
 with input SHA-256 digests and tool versions.
 
-The project is early in community adoption and does not yet claim broad
-third-party cohort validation or published downstream biological discoveries.
-Its immediate practical contribution is an open, parity-guarded Rust toolkit
-with ready-to-use Nextflow, WDL, and Snakemake starters and an archived,
-citable software release via the Zenodo archive for version 0.1.23
-[@turbo-picard-zenodo].
+Ready-to-use starters for Nextflow, WDL, and Snakemake, plus an nf-core
+container profile, support incremental adoption. The project is early in
+community uptake and makes no claims of multi-site clinical validation or
+published downstream biological discoveries. Its current contribution is an open,
+MIT-licensed, parity-verified Rust toolkit preserved in the
+Zenodo archive for version 0.1.23 [@turbo-picard-zenodo].
 
 # AI usage disclosure
 
-Generative AI assistance (OpenAI Codex and Anthropic Claude) was used during
-repository development and preparation of this manuscript, including Rust
-implementation, test scaffolding, documentation editing, and copy-editing. The
-author made all architectural and scientific decisions, reviewed and validated
-AI-assisted changes, executed the parity and benchmark suites described in the
-documentation, and kept all claims constrained to checked repository evidence.
+Generative AI tools (OpenAI Codex, Anthropic Claude, and Google Gemini) assisted
+with repository development and manuscript preparation, including Rust
+implementation, test scaffolding, documentation updates, and copy-editing. The
+author directed all architectural and scientific decisions, reviewed and ran the
+automated parity, MultiQC, and benchmark suites, and verified every quantitative
+claim against checked-in repository evidence.
 
 # Acknowledgements
 
-No external funding supported this work. The project builds on the public work
-of the Picard, HTSlib, SAM/BAM/CRAM/VCF specification, Rust, Bioconda, PyPI,
-and bioinformatics workflow communities.
+No external funding supported this work. `turbo-picard` builds on the open
+specifications, libraries, and packaging infrastructure maintained by the
+Picard, GATK, HTSlib, SAMtools, MultiQC, Rust, Bioconda, PyPI, and
+bioinformatics workflow communities.
 
 # References
