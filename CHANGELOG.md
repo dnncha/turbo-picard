@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.1.23 — 2026-12-01
+
+### MarkDuplicates memory, temp-disk, and sort-order coverage
+
+- Added bounded LZ4 block-compressed (`TPZ1`) external-sort spill runs in
+  `turbo-picard-core` and compact `pair_sorter` mate/pair serialization in
+  `turbo-picard-markdup` (dropping raw `qname` bytes from pair records and
+  exposing `tmp_dir` and `markdup_tmp_dir_estimate` in `turbo-picard doctor`,
+  #114 / #86).
+- Added a bounded two-pass external `MarkDuplicates` path
+  (`run_external_query_grouped_plan`) for single-input query-grouped
+  (`GO:query`) and queryname-sorted (`SO:queryname` and
+  `ASSUME_SORT_ORDER=queryname`) inputs with Picard 3.4.0 parity (#115 / #102).
+
+### CollectMultipleMetrics, verification, and packaging
+
+- Shared `Weak`-cached contig reference decoding and split large contigs in
+  `CollectMultipleMetrics` to speed up parallel collection and lower peak RSS
+  (#112 / #91).
+- Exposed `turbo-picard verify` for isolated directory side-by-side output
+  checks against upstream Picard (#113).
+- Added leading command headers (`# CollectQualityYieldMetrics`,
+  `# QualityScoreDistribution`, `# MeanQualityByCycle`, `# CollectRnaSeqMetrics`)
+  so MultiQC parses all 12 natively implemented Picard submodules, added
+  `tools/verify_multiqc_compatibility.py`, and wired a pinned `multiqc==1.35` job
+  plus MCP/verify parity checks into CI (#116).
+- Removed unused `clangdev` from `packaging/bioconda/` build requirements (since
+  `build.sh` already strips `rust-htslib`'s `bindgen` feature) to resolve the
+  Bioconda `osx-arm64` LLVM version mismatch (LLVM 23 compiler vs `libLLVM`
+  19.1.7) after #111 fixed the `rust-htslib` FFI patches in `build.sh`.
+
 ## 0.1.22 — 2026-11-25
 
 ### Packaging and PyPI distribution

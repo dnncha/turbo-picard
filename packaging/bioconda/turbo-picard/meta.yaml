@@ -1,13 +1,13 @@
 {% set name = "turbo-picard" %}
-{% set version = "0.1.22" %}
+{% set version = "0.1.23" %}
 
 package:
   name: {{ name|lower }}
   version: {{ version }}
 
 source:
-  url: https://github.com/dnncha/turbo-picard/archive/refs/tags/v0.1.22.tar.gz
-  sha256: 8ea9797c5ea6f8b6378c2131f605e3ff54bebb1f2423373a0d8f8701de5f2b71
+  url: https://github.com/dnncha/turbo-picard/archive/refs/tags/v0.1.23.tar.gz
+  sha256: <github-v0.1.23-source-archive-sha256>
 build:
   number: 0
   skip: true  # [win]
@@ -20,7 +20,6 @@ requirements:
     - {{ compiler('rust') }}
     - {{ stdlib('c') }}
     - cargo-bundle-licenses
-    - clangdev
     - make
     - pkg-config
     - python
