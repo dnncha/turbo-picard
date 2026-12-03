@@ -27,7 +27,7 @@
 - [Picard alternatives](https://turbo-picard.readthedocs.io/en/latest/picard-alternatives.html): Workflow comparison with samtools, Sambamba, SAMBLASTER, dupblaster, FastDup, and Riker.
 - [MarkDuplicates troubleshooting](https://turbo-picard.readthedocs.io/en/latest/picard-markduplicates-errors.html): Heap, GC, cgroup OOM, and scratch-disk failure modes.
 - [Independent evaluation protocol](https://turbo-picard.readthedocs.io/en/latest/independent-evaluation.html): Checklist for reporting representative BAM or CRAM trials.
-- [Packaging and channels](https://turbo-picard.readthedocs.io/en/latest/packaging.html): PyPI, GHCR containers, Bioconda (`0.1.15` indexed; `0.1.23` in review), and optional shim isolation.
+- [Packaging and channels](https://turbo-picard.readthedocs.io/en/latest/packaging.html): PyPI, GHCR containers, Bioconda (`0.1.15` indexed in the dated receipt; upstream recipe updates in review), and optional shim isolation.
 - [Citation](https://turbo-picard.readthedocs.io/en/latest/citation.html): Archived Zenodo software DOI (`CITATION.cff`) and input-data citation separation.
 - [Troubleshooting](https://turbo-picard.readthedocs.io/en/latest/troubleshooting.html): Output diffs, shim precedence on `PATH`, CRAM references, and scratch space.
 - [Distribution receipt](https://turbo-picard.readthedocs.io/en/latest/assets/distribution-status.json): Dated Bioconda channel index observations and package SHA-256 digests.

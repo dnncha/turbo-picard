@@ -246,7 +246,7 @@ def render_llms_txt(version: str, matrix: dict[str, Any]) -> bytes:
             f"- [Picard alternatives]({BASE}picard-alternatives.html): Workflow comparison with samtools, Sambamba, SAMBLASTER, dupblaster, FastDup, and Riker.",
             f"- [MarkDuplicates troubleshooting]({BASE}picard-markduplicates-errors.html): Heap, GC, cgroup OOM, and scratch-disk failure modes.",
             f"- [Independent evaluation protocol]({BASE}independent-evaluation.html): Checklist for reporting representative BAM or CRAM trials.",
-            f"- [Packaging and channels]({BASE}packaging.html): PyPI, GHCR containers, Bioconda (`0.1.15` indexed; `0.1.23` in review), and optional shim isolation.",
+            f"- [Packaging and channels]({BASE}packaging.html): PyPI, GHCR containers, Bioconda (`0.1.15` indexed in the dated receipt; upstream recipe updates in review), and optional shim isolation.",
             f"- [Citation]({BASE}citation.html): Archived Zenodo software DOI (`CITATION.cff`) and input-data citation separation.",
             f"- [Troubleshooting]({BASE}troubleshooting.html): Output diffs, shim precedence on `PATH`, CRAM references, and scratch space.",
             f"- [Distribution receipt]({BASE}assets/distribution-status.json): Dated Bioconda channel index observations and package SHA-256 digests.",
