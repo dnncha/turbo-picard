@@ -38,7 +38,7 @@ References
    HTSlib, `Samtools duplicate-marking algorithm and workflow <https://www.htslib.org/algorithms/duplicate.html>`__.
 
 .. [13]
-   Sambamba, `markdup documentation <https://lomereiter.github.io/sambamba/docs/sambamba-markdup.html>`__.
+   Sambamba, `markdup documentation <https://biod.github.io/sambamba/docs/sambamba-markdup.html>`__.
 
 .. [14]
    FastDup, `project documentation <https://github.com/zzhofict/FastDup>`__ and Zhang et al., *Bioinformatics* 41(12), 2025.

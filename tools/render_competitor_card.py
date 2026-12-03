@@ -24,6 +24,7 @@ LANDSCAPE_DIR = ROOT / "benchmarks" / "markduplicates-competitors"
 WGS_RESULTS = ROOT / "benchmarks" / "wgs-coverage-2026-11-13" / "results.json"
 SUITE_DATA = ASSET_DIR / "benchmark-data.json"
 PROGRESS = ROOT / "benchmarks" / "progress.json"
+MATRIX_PATH = ROOT / "docs" / "command-matrix.yml"
 SVG_PATH = ASSET_DIR / "competitor-card.svg"
 PNG_PATH = ASSET_DIR / "competitor-card.png"
 MOBILE_SVG_PATH = ASSET_DIR / "competitor-card-mobile.svg"
@@ -562,6 +563,11 @@ def card_content() -> dict[str, Any]:
     )
 
     version = landscape["executables"][TURBO]["version"].strip().removeprefix("turbo-picard ")
+    native_count = sum(
+        1
+        for status in re.findall(r"(?m)^\s+status:\s*(\S+)\s*$", MATRIX_PATH.read_text(encoding="utf-8"))
+        if status != "fallback-only"
+    )
     footer = (
         f"MarkDuplicates ({CASE_LABELS[case]}, 1 CPU, {measured}, {version} {source_label(landscape['candidate_source'])}). "
         f"WGS: 1000G HG02675 4x GRCh38 (6T, 2026-11-13). Suite: {suite['date']}. Evidence: github.com/dnncha/turbo-picard/tree/main/benchmarks"
@@ -581,7 +587,7 @@ def card_content() -> dict[str, Any]:
     return {
         "title": title,
         "qualifier": qualifier,
-        "subtitle": f"{qualifier} Native Rust across 41 commands; zero JVM.",
+        "subtitle": f"{qualifier} Native Rust across {native_count} commands; zero JVM.",
         "desc": desc,
         "primary": primary,
         "names": names,

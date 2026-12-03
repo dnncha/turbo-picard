@@ -105,6 +105,33 @@ class MarketingSiteTests(unittest.TestCase):
         with patch.object(build, "build", return_value=["index.html"]), pytest.raises(RuntimeError, match="stale"):
             build.deploy_to_sphinx(app, None)
 
+    def test_seo_metadata_schema_and_conf_coverage(self) -> None:
+        png_w, png_h = verify.png_dimensions(build.ROOT / "docs/site/assets/competitor-card.png")
+        assert (png_w, png_h) == (2560, 1280)
+
+        home = verify.Page((build.ROOT / "docs/site/index.html").read_text(encoding="utf-8"))
+        assert len(home.title) <= 60
+        assert home.meta.get("og:image:width") == str(png_w)
+        assert home.meta.get("og:image:height") == str(png_h)
+        assert home.meta.get("twitter:image") == verify.BASE + "assets/competitor-card.png"
+        assert isinstance(home.json[0], dict)
+        home_types = {node["@type"] for node in home.json[0]["@graph"]}
+        assert {"WebPage", "WebSite", "ImageObject", "SoftwareApplication", "SoftwareSourceCode"}.issubset(home_types)
+
+        sub = verify.Page((build.ROOT / "docs/site/commands/index.html").read_text(encoding="utf-8"))
+        assert len(sub.title) <= 60
+        assert sub.meta.get("og:type") == "article"
+        assert isinstance(sub.json[0], dict)
+        sub_types = {node["@type"] for node in sub.json[0]["@graph"]}
+        assert {"WebPage", "BreadcrumbList"}.issubset(sub_types)
+
+        descs, titles = verify.conf_seo_maps(build.ROOT)
+        stems = {p.stem for p in (build.ROOT / "docs").glob("*.rst") if p.stem != "index"}
+        assert stems.issubset(descs)
+        assert stems.issubset(titles)
+        assert all(1 <= len(titles[s]) <= 60 for s in stems)
+        assert all(80 <= len(descs[s]) <= 165 for s in stems)
+
 
 if __name__ == "__main__":
     unittest.main()

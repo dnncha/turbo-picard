@@ -33,21 +33,21 @@ PAGES = [
     ),
     (
         "solutions/bam-to-fastq/",
-        "Paired BAM to FASTQ without unbounded mate buffering | Turbo Picard",
+        "Picard SamToFastq: Bounded BAM to FASTQ | Turbo Picard",
         "Export paired, unpaired or gzipped FASTQ from BAM or CRAM. Understand queryname staging, read orientation and scratch storage before using native SamToFastq.",
         "BAM to FASTQ, without the guesswork",
         "fastq",
     ),
     (
         "solutions/sequencing-qc/",
-        "Faster Picard sequencing QC with CollectMultipleMetrics | Turbo Picard",
+        "Faster Picard CollectMultipleMetrics QC | Turbo Picard",
         "Reduce repeated sequencing-QC work with native CollectMultipleMetrics. Check supported programs, filters and output contracts before replacing a Picard task.",
         "Sequencing QC without the repeated work",
         "qc",
     ),
     (
         "solutions/bam-sorting/",
-        "Picard SortSam: coordinate sorting, memory and temporary files | Turbo Picard",
+        "Picard SortSam: Memory & Scratch Space | Turbo Picard",
         "Understand BAM sorting, memory budgets and scratch I/O. Evaluate native SortSam with stable external merging and keep required index and checksum outputs.",
         "BAM sorting that fits your workflow",
         "sorting",
@@ -75,7 +75,7 @@ PAGES = [
     ),
     (
         "compare/",
-        "Picard alternatives: Turbo Picard, Riker, samtools and FastDup",
+        "Picard Alternatives: Turbo Picard, Riker & FastDup",
         "Compare native Picard alternatives by required outputs, preparation, resource costs and workflow changes. Choose a tool for duplicate marking, QC or sorting.",
         "Choose the tool for your workflow.",
         "compare",
@@ -197,8 +197,80 @@ def workspace_version(root: Path) -> str:
     return version
 
 
+def citation_same_as(root: Path) -> list[str]:
+    urls = [REPO, "https://pypi.org/project/turbo-picard/", "https://doi.org/10.5281/zenodo.20541927"]
+    cff = yaml.safe_load((root / "CITATION.cff").read_text(encoding="utf-8"))
+    if isinstance(cff, dict):
+        doi = cff.get("doi")
+        if isinstance(doi, str) and doi.strip():
+            doi_url = f"https://doi.org/{doi.strip()}"
+            if doi_url not in urls:
+                urls.append(doi_url)
+    return urls
+
+
+def render_llms_txt(version: str, matrix: dict[str, Any]) -> bytes:
+    commands: list[dict[str, Any]] = matrix["commands"]
+    utility = {"AccelerationStatus", "capabilities", "doctor", "explain", "mcp", "trial", "verify"}
+    native_or_scoped = [c for c in commands if c.get("status") != "fallback-only"]
+    utility_count = sum(1 for c in native_or_scoped if c.get("name") in utility)
+    picard_native_count = len(native_or_scoped) - utility_count
+    fallback_count = len(commands) - len(native_or_scoped)
+    picard_ref = matrix["picard_reference"]
+    lines = [
+        f"# Turbo Picard {version}",
+        "",
+        (
+            f"> Native Rust implementations of {picard_native_count} Picard {picard_ref} commands "
+            f"plus {utility_count} diagnostic and verification utilities, with transparent fallback "
+            f"to upstream Picard for the remaining {fallback_count} commands."
+        ),
+        "",
+        "## Guides and landing pages",
+        "",
+    ]
+    for route, _, description, heading, _ in PAGES:
+        lines.append(f"- [{heading}]({BASE + route}): {description}")
+    lines.extend(
+        [
+            "",
+            "## Core documentation",
+            "",
+            f"- [Quickstart]({BASE}quickstart.html): Install via PyPI, check `doctor`, and run a first command.",
+            f"- [Agentic coder contract]({BASE}agentic-coders.html): Decision rules and JSON/MCP interfaces for automated pipelines.",
+            f"- [Command matrix guide]({BASE}commands.html): Native vs upstream Picard fallback boundary and option rules.",
+            f"- [Benchmarks]({BASE}benchmarks.html): Small-fixture suite timings and provenance against Picard.",
+            f"- [Measured performance]({BASE}performance.html): Native execution design, I/O bottlenecks, and scope limits.",
+            f"- [Picard parity definition]({BASE}parity.html): Record, tag, header, index, and metric comparison rules.",
+            f"- [Compatibility contract]({BASE}compatibility-contract.html): Guarantees, exit codes, and fallback behavior.",
+            f"- [Picard alternatives]({BASE}picard-alternatives.html): Workflow comparison with samtools, Sambamba, SAMBLASTER, dupblaster, FastDup, and Riker.",
+            f"- [MarkDuplicates troubleshooting]({BASE}picard-markduplicates-errors.html): Heap, GC, cgroup OOM, and scratch-disk failure modes.",
+            f"- [Independent evaluation protocol]({BASE}independent-evaluation.html): Checklist for reporting representative BAM or CRAM trials.",
+            f"- [Packaging and channels]({BASE}packaging.html): PyPI, GHCR containers, Bioconda (`0.1.15` indexed in the dated receipt; upstream recipe updates in review), and optional shim isolation.",
+            f"- [Citation]({BASE}citation.html): Archived Zenodo software DOI (`CITATION.cff`) and input-data citation separation.",
+            f"- [Troubleshooting]({BASE}troubleshooting.html): Output diffs, shim precedence on `PATH`, CRAM references, and scratch space.",
+            f"- [Distribution receipt]({BASE}assets/distribution-status.json): Dated Bioconda channel index observations and package SHA-256 digests.",
+            "",
+            "## Machine interface and MCP",
+            "",
+            "- `turbo-picard capabilities --json --command MarkDuplicates`: Inspect documented command and option scope.",
+            "- `turbo-picard explain --json <PicardCommand> [KEY=VALUE ...]`: Preview native vs upstream Picard routing without executing.",
+            "- `turbo-picard trial --json <PicardCommand> [KEY=VALUE ...]`: Emit a structured side-by-side trial contract.",
+            "- `turbo-picard verify --json <PicardCommand> ...`: Run isolated side-by-side verification against upstream Picard.",
+            "- `turbo-picard mcp`: Start the Model Context Protocol stdio server (registered as `io.github.dnncha/turbo-picard`).",
+            "- Inspection is not input validation. Prefer argv arrays and `shell=False`.",
+            "- Set `TURBO_PICARD_REQUIRE_NATIVE=1` to prohibit upstream Picard fallback.",
+            "- PyPI installs both `turbo-picard` and the `picard` shim: isolate your virtual environment.",
+            "- Benchmarks describe saved fixtures and specific test runs, not universal speedups.",
+            "",
+        ]
+    )
+    return "\n".join(lines).encode("utf-8")
+
+
 def render_all(root: Path = ROOT) -> dict[str, bytes]:
     version = workspace_version(root)
+    same_as = citation_same_as(root)
     matrix = yaml.safe_load((root / "docs/command-matrix.yml").read_text())
     data = json.loads((root / "docs/site/assets/benchmark-data.json").read_text())
     if data["summary"]["command_count"] != len(data["benchmarks"]):
@@ -208,20 +280,38 @@ def render_all(root: Path = ROOT) -> dict[str, bytes]:
     files: dict[str, bytes] = {}
     for route, title, description, heading, key in PAGES:
         p = prefix(route)
-        schema: list[dict[str, Any]] = [
-            {
-                "@context": "https://schema.org",
-                "@type": "WebPage",
-                "name": title,
-                "description": description,
-                "url": BASE + route,
-            }
-        ]
+        page_url = BASE + route
+        webpage: dict[str, Any] = {
+            "@type": "WebPage",
+            "@id": page_url + "#webpage",
+            "name": title,
+            "description": description,
+            "url": page_url,
+            "inLanguage": "en",
+            "isPartOf": {"@id": BASE + "#website"},
+            "primaryImageOfPage": {"@id": BASE + "#primaryimage"},
+        }
+        graph: list[dict[str, Any]] = [webpage]
         if not route:
-            schema += [
+            graph += [
                 {
-                    "@context": "https://schema.org",
+                    "@type": "WebSite",
+                    "@id": BASE + "#website",
+                    "name": "Turbo Picard",
+                    "alternateName": "turbo-picard",
+                    "url": BASE,
+                    "inLanguage": "en",
+                },
+                {
+                    "@type": "ImageObject",
+                    "@id": BASE + "#primaryimage",
+                    "url": BASE + "assets/competitor-card.png",
+                    "width": 2560,
+                    "height": 1280,
+                },
+                {
                     "@type": "SoftwareApplication",
+                    "@id": BASE + "#software",
                     "name": "Turbo Picard",
                     "alternateName": "turbo-picard",
                     "applicationCategory": "DeveloperApplication",
@@ -236,37 +326,39 @@ def render_all(root: Path = ROOT) -> dict[str, bytes]:
                     "author": {
                         "@type": "Person",
                         "name": "Donncha O'Toole",
+                        "url": "https://orcid.org/0009-0003-5012-7229",
                         "sameAs": "https://orcid.org/0009-0003-5012-7229",
                     },
-                    "sameAs": [
-                        REPO,
-                        "https://pypi.org/project/turbo-picard/",
-                        "https://doi.org/10.5281/zenodo.20541927",
-                    ],
+                    "sameAs": same_as,
                     "description": "Picard-compatible Rust implementations of MarkDuplicates, SortSam, SamToFastq and sequencing-QC commands, with fallback to upstream Picard.",
                 },
                 {
-                    "@context": "https://schema.org",
                     "@type": "SoftwareSourceCode",
+                    "@id": BASE + "#source",
                     "name": "Turbo Picard",
+                    "url": BASE,
                     "codeRepository": REPO,
                     "programmingLanguage": "Rust",
-                    "license": REPO + "/blob/main/LICENSE",
+                    "runtimePlatform": "Linux, macOS",
+                    "license": "https://spdx.org/licenses/MIT.html",
                     "version": version,
                     "description": "Native implementations of selected Picard commands with documented compatibility boundaries.",
                 },
             ]
         else:
-            schema += [
+            breadcrumb_id = page_url + "#breadcrumb"
+            webpage["breadcrumb"] = {"@id": breadcrumb_id}
+            graph.append(
                 {
-                    "@context": "https://schema.org",
                     "@type": "BreadcrumbList",
+                    "@id": breadcrumb_id,
                     "itemListElement": [
                         {"@type": "ListItem", "position": 1, "name": "Turbo Picard", "item": BASE},
-                        {"@type": "ListItem", "position": 2, "name": heading, "item": BASE + route},
+                        {"@type": "ListItem", "position": 2, "name": heading, "item": page_url},
                     ],
                 }
-            ]
+            )
+        schema_doc: dict[str, Any] = {"@context": "https://schema.org", "@graph": graph}
         body = (root / f"website/pages/{key}.html").read_text()
         body = body.replace(
             "{{DEFAULT_TRIAL}}",
@@ -285,9 +377,10 @@ def render_all(root: Path = ROOT) -> dict[str, bytes]:
             "PICARD_VERSION": str(matrix["picard_reference"]),
             "TITLE": esc(title),
             "DESCRIPTION": esc(description),
-            "CANONICAL": BASE + route,
+            "CANONICAL": page_url,
+            "OG_TYPE": "website" if not route else "article",
             "HEADING": esc(heading),
-            "SCHEMA": json.dumps(schema, ensure_ascii=False).replace("<", "\\u003c"),
+            "SCHEMA": json.dumps(schema_doc, ensure_ascii=False).replace("<", "\\u003c"),
             "ROUTE": key,
             "BENCHMARK_DATE": data["date"],
             "GM": f"{data['summary']['geometric_mean_speedup']:.2f}x",
@@ -311,17 +404,10 @@ def render_all(root: Path = ROOT) -> dict[str, bytes]:
     for page_path in paths:
         el = ET.SubElement(xml, "url")
         ET.SubElement(el, "loc").text = BASE + page_path
-    files["sitemap.xml"] = ET.tostring(xml, encoding="utf-8", xml_declaration=True)
+    ET.indent(xml, space="  ")
+    files["sitemap.xml"] = ET.tostring(xml, encoding="utf-8", xml_declaration=True) + b"\n"
     files["robots.txt"] = ("User-agent: *\nAllow: /\nSitemap: " + BASE + "sitemap.xml\n").encode()
-    files["llms.txt"] = (
-        f"# Turbo Picard {version}\n\nNative implementations of selected Picard {matrix['picard_reference']} commands, not the entire upstream suite.\n\n"
-        + "".join(f"- [{h}]({BASE + r})\n" for r, _, _, h, _ in PAGES)
-        + "\n## Independent evaluation\n\n[Protocol and report checklist]("
-        + BASE
-        + "independent-evaluation.html)\n[Channel versions and package checksums]("
-        + BASE
-        + "assets/distribution-status.json)\n\n## Machine interface\n\n`turbo-picard capabilities --json --command MarkDuplicates`\n`turbo-picard trial --json MarkDuplicates I=input.bam O=turbo.bam M=turbo.txt`\nInspection is not input validation. Prefer argv arrays and shell=False.\nSet TURBO_PICARD_REQUIRE_NATIVE=1 to prohibit upstream fallback.\nPyPI installs a picard shim as well: isolate the environment.\nBenchmarks describe saved fixtures, not universal production speedups.\n"
-    ).encode()
+    files["llms.txt"] = render_llms_txt(version, matrix)
     return files
 
 

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import html
+import json
+import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -43,7 +46,6 @@ html_title = "Turbo Picard"
 html_baseurl = "https://turbo-picard.readthedocs.io/en/latest/"
 html_logo = None
 html_favicon = "site/assets/favicon.svg"
-html_extra_path = ["llms.txt"]
 
 html_theme_options = {
     "sidebar_hide_name": False,
@@ -57,7 +59,7 @@ html_theme_options = {
     },
 }
 
-PAGE_DESCRIPTIONS = {
+PAGE_DESCRIPTIONS: dict[str, str] = {
     "adoption": "Swap one Picard step in a WDL, Nextflow, Snakemake or shell pipeline for Turbo Picard, compare outputs side by side, and keep Picard as fallback.",
     "agentic-coders": "Decision rules and machine-readable commands for coding agents choosing a fast Picard-compatible tool for BAM, CRAM, FASTQ, VCF and QC tasks.",
     "benchmarks": "Reproducible Turbo Picard vs Picard benchmarks: parity-checked timings, peak memory, inputs and logs for MarkDuplicates, SortSam and QC commands.",
@@ -69,6 +71,7 @@ PAGE_DESCRIPTIONS = {
     "fallback": "How Turbo Picard delegates unsupported Picard commands and options to upstream Picard, and how to configure or disable fallback.",
     "faq": "Answers to common Turbo Picard questions: Picard compatibility, fallback, speed claims, memory, CRAM support and production use.",
     "first-command": "Choose the first Picard command to trial with Turbo Picard: MarkDuplicates, SortSam, SamToFastq, FastqToSam or repeated QC metrics.",
+    "independent-evaluation": "Protocol and report checklist for independent Turbo Picard workflow evaluations on representative BAM, CRAM, or VCF inputs.",
     "index": "Rust command-line tools for selected Picard-compatible genomics workflows.",
     "is-this-for-you": "Check whether Turbo Picard fits your pipeline before evaluating it: good fits, poor fits and when to stay with Broad Picard.",
     "joss-submission": "Turbo Picard JOSS submission checklist: paper status, review requirements and remaining gates.",
@@ -87,6 +90,36 @@ PAGE_DESCRIPTIONS = {
     "use-cases": "Where Turbo Picard pays off in real Picard workflows: duplicate marking, BAM sorting, FASTQ conversion and repeated QC metrics.",
 }
 
+PAGE_TITLES: dict[str, str] = {
+    "adoption": "Adopt Turbo Picard Step by Step in Existing Pipelines",
+    "agentic-coders": "Turbo Picard for Coding Agents & MCP Workflows",
+    "benchmarks": "Turbo Picard vs Picard Benchmarks & Parity Data",
+    "citation": "How to Cite Turbo Picard (Zenodo DOI & CITATION.cff)",
+    "commands": "Picard Command Coverage Matrix | Turbo Picard",
+    "compatibility-contract": "Picard Compatibility Contract & Guarantees | Turbo Picard",
+    "development": "Build & Contribute to Turbo Picard (Rust & Parity Tests)",
+    "evaluation-playbook": "Turbo Picard Evaluation Playbook for Real Pipelines",
+    "fallback": "Upstream Picard Fallback Configuration | Turbo Picard",
+    "faq": "Turbo Picard FAQ: Compatibility, Memory & CRAM",
+    "first-command": "Choose Your First Picard Command to Trial | Turbo Picard",
+    "independent-evaluation": "Independent Workflow Evaluations | Turbo Picard",
+    "is-this-for-you": "When Turbo Picard Fits (and When to Keep Picard)",
+    "joss-submission": "JOSS Paper & Submission Checklist | Turbo Picard",
+    "packaging": "Install Turbo Picard: PyPI, Docker, Bioconda & Shim",
+    "parity": "What Picard Parity Means in Turbo Picard",
+    "performance": "Why Turbo Picard Is Faster: Native Rust & HTSlib I/O",
+    "picard-alternatives": "Picard Alternatives for Bioinformatics | Turbo Picard",
+    "picard-markduplicates-errors": "Fix Picard MarkDuplicates Heap, GC & Disk Errors",
+    "picard-markduplicates-slow-memory-alternatives": "Why Picard MarkDuplicates Is Slow & How to Test Safely",
+    "picard-vs-turbo-picard": "Picard vs Turbo Picard: Speed, Memory & Parity",
+    "production-readiness": "Validation Protocol for Research & Clinical Pipelines",
+    "quickstart": "Turbo Picard Quickstart: Install & Run MarkDuplicates",
+    "real-data-evaluation": "Real-Data BAM & CRAM Evaluation Protocol | Turbo Picard",
+    "troubleshooting": "Troubleshoot Turbo Picard: Parity, Shim, CRAM & Disk",
+    "turbo-picard-vs-riker": "Turbo Picard vs Riker: Sequencing QC & WGS Benchmarks",
+    "use-cases": "Sequencing Workflow Use Cases | Turbo Picard",
+}
+
 copybutton_prompt_text = r"^\$ "
 copybutton_prompt_is_regexp = True
 
@@ -102,4 +135,58 @@ def setup(app: SphinxApplication) -> dict[str, bool]:
 def _page_description(
     _app: object, pagename: str, _templatename: str, context: dict[str, object], _doctree: object
 ) -> None:
-    context["tp_description"] = PAGE_DESCRIPTIONS.get(pagename, "")
+    description = PAGE_DESCRIPTIONS.get(pagename, "")
+    seo_title = PAGE_TITLES.get(pagename, "")
+    context["tp_description"] = description
+    context["tp_title"] = seo_title
+
+    if pagename in ("index", "search", "genindex") or not description:
+        context["tp_schema_json"] = ""
+        return
+
+    page_url = f"{html_baseurl}{pagename}.html"
+    raw_title = context.get("title", "")
+    plain_title = html.unescape(re.sub(r"<[^>]+>", "", str(raw_title))).strip() if raw_title else ""
+    headline = seo_title or plain_title or pagename
+
+    schema: dict[str, object] = {
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "TechArticle",
+                "@id": f"{page_url}#article",
+                "headline": headline,
+                "description": description,
+                "url": page_url,
+                "inLanguage": "en",
+                "isPartOf": {"@id": f"{html_baseurl}#website"},
+                "about": {"@id": f"{html_baseurl}#software"},
+                "image": f"{html_baseurl}assets/competitor-card.png",
+                "author": {
+                    "@type": "Person",
+                    "name": "Donncha O'Toole",
+                    "url": "https://orcid.org/0009-0003-5012-7229",
+                    "sameAs": "https://orcid.org/0009-0003-5012-7229",
+                },
+            },
+            {
+                "@type": "BreadcrumbList",
+                "@id": f"{page_url}#breadcrumb",
+                "itemListElement": [
+                    {
+                        "@type": "ListItem",
+                        "position": 1,
+                        "name": "Turbo Picard",
+                        "item": html_baseurl,
+                    },
+                    {
+                        "@type": "ListItem",
+                        "position": 2,
+                        "name": plain_title or headline,
+                        "item": page_url,
+                    },
+                ],
+            },
+        ],
+    }
+    context["tp_schema_json"] = json.dumps(schema, ensure_ascii=False).replace("<", "\\u003c")

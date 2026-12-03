@@ -1,7 +1,3 @@
-.. meta::
-
-   :keywords: Picard MarkDuplicates slow, Picard MarkDuplicates memory, Picard MarkDuplicates alternative, samtools markdup vs Picard, Turbo Picard, BAM duplicate marking
-
 Why Picard jobs get slow and memory-hungry, and how to test a replacement safely
 ================================================================================
 
@@ -16,7 +12,7 @@ Why Picard jobs get slow and memory-hungry, and how to test a replacement safely
 
 **Author:** Donncha O'Toole · **Published:** 4 September 2026 · **Rewritten:** 4 September 2026 · **Evidence baseline:** Turbo Picard 0.1.12 against Picard 3.4.0
 
-I built `Turbo Picard <https://turbo-picard.readthedocs.io/>`__ after looking at a familiar kind of pipeline step: the command is trusted, the interface is everywhere, and replacing it sounds far riskier than putting up with the runtime.
+I built `Turbo Picard <https://turbo-picard.readthedocs.io/en/latest/>`__ after looking at a familiar kind of pipeline step: the command is trusted, the interface is everywhere, and replacing it sounds far riskier than putting up with the runtime.
 
 The cheap pitch would be “Rust fast, Java slow.” I don't think that is a useful explanation.
 

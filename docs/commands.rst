@@ -1,6 +1,10 @@
 Command coverage
 ================
 
+.. note::
+
+   Want an interactive searchable table with per-command native scope filters? See the `searchable command catalogue <https://turbo-picard.readthedocs.io/en/latest/commands/>`_.
+
 ``turbo-picard`` exposes the full Picard 3.4.0 command surface. Accelerated
 commands run natively in Rust when possible; every other Picard 3.4.0 command is
 delegated transparently to upstream Picard when it is installed or
