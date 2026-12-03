@@ -677,3 +677,185 @@ fn queryname_bounded_plan_marks_tag_along_records_without_inflating_metrics() {
         vec![b"win".to_vec(), b"win".to_vec(), b"win".to_vec()]
     );
 }
+
+#[test]
+fn query_grouped_separates_identical_qnames_by_read_group() {
+    let dir = tempdir().unwrap();
+
+    // Case 1: contiguous by RG (`rg1` pair then `rg2` pair) with same QNAME in one library,
+    // exercising DecisionStore::External (tag_duplicate_set_members = true).
+    let mut cfg = config(dir.path());
+    cfg.assume_sorted = false;
+    cfg.input = dir
+        .path()
+        .join("same_qname_contiguous.bam")
+        .display()
+        .to_string();
+    cfg.inputs = vec![cfg.input.clone()];
+    cfg.output = dir
+        .path()
+        .join("same_qname_contiguous.out.bam")
+        .display()
+        .to_string();
+    cfg.metrics_file = dir
+        .path()
+        .join("same_qname_contiguous.metrics")
+        .display()
+        .to_string();
+    cfg.tag_duplicate_set_members = true;
+    cfg.tagging_policy = Some("All".to_string());
+    {
+        let mut writer = bam::Writer::from_path(
+            &cfg.input,
+            &query_header("queryname", None, "lib1"),
+            bam::Format::Bam,
+        )
+        .unwrap();
+        // Template 1 (rg1): higher quality (40) -> representative, ordinal 0
+        writer
+            .write(&record(b"shared", "rg1", 99, 100, 200, 40))
+            .unwrap();
+        writer
+            .write(&record(b"shared", "rg1", 147, 200, 100, 40))
+            .unwrap();
+        // Template 2 (rg2): lower quality (15) -> duplicate, ordinal 2
+        writer
+            .write(&record(b"shared", "rg2", 99, 100, 200, 15))
+            .unwrap();
+        writer
+            .write(&record(b"shared", "rg2", 147, 200, 100, 15))
+            .unwrap();
+    }
+    let summary = run(&cfg).unwrap();
+    assert_eq!(summary.read_pairs_examined, 2);
+    assert_eq!(summary.duplicate_pair_records, 2);
+    let out_records: Vec<bam::Record> = bam::Reader::from_path(&cfg.output)
+        .unwrap()
+        .records()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        out_records
+            .iter()
+            .map(bam::Record::flags)
+            .collect::<Vec<_>>(),
+        vec![99, 147, 0x0063 | DUPLICATE_FLAG, 0x0093 | DUPLICATE_FLAG]
+    );
+    for (idx, rec) in out_records.iter().enumerate() {
+        assert_eq!(rec.aux(b"DS").unwrap(), Aux::I32(2));
+        assert_eq!(rec.aux(b"DI").unwrap(), Aux::I32(0));
+        if idx < 2 {
+            assert!(rec.aux(b"DT").is_err());
+        } else {
+            assert_eq!(rec.aux(b"DT").unwrap(), Aux::String("LB"));
+        }
+    }
+
+    // Case 2: interleaved across RGs with unmapped and secondary tag-along records first,
+    // exercising DecisionStore::Bitset (tag_duplicate_set_members = false).
+    let mut cfg_interleaved = config(dir.path());
+    cfg_interleaved.assume_sorted = false;
+    cfg_interleaved.input = dir
+        .path()
+        .join("same_qname_interleaved.bam")
+        .display()
+        .to_string();
+    cfg_interleaved.inputs = vec![cfg_interleaved.input.clone()];
+    cfg_interleaved.output = dir
+        .path()
+        .join("same_qname_interleaved.out.bam")
+        .display()
+        .to_string();
+    cfg_interleaved.metrics_file = dir
+        .path()
+        .join("same_qname_interleaved.metrics")
+        .display()
+        .to_string();
+    cfg_interleaved.tag_duplicate_set_members = false;
+    {
+        let mut writer = bam::Writer::from_path(
+            &cfg_interleaved.input,
+            &query_header("unsorted", Some("query"), "lib1"),
+            bam::Format::Bam,
+        )
+        .unwrap();
+        // Record 0: rg1 unmapped R1 (first ordinal for rg1 = 0)
+        writer
+            .write(&unmapped_record(b"shared", "rg1", 0x1 | 0x4 | 0x40, 0, 100))
+            .unwrap();
+        // Record 1: rg2 secondary (first ordinal for rg2 = 1)
+        writer
+            .write(&record(b"shared", "rg2", 0x0063 | 0x100, 500, 200, 30))
+            .unwrap();
+        // Record 2: rg1 primary R1 (score 15 -> duplicate)
+        writer
+            .write(&record(b"shared", "rg1", 99, 100, 200, 15))
+            .unwrap();
+        // Record 3: rg2 primary R1 (score 40 -> representative)
+        writer
+            .write(&record(b"shared", "rg2", 99, 100, 200, 40))
+            .unwrap();
+        // Record 4: rg1 primary R2
+        writer
+            .write(&record(b"shared", "rg1", 147, 200, 100, 15))
+            .unwrap();
+        // Record 5: rg2 primary R2
+        writer
+            .write(&record(b"shared", "rg2", 147, 200, 100, 40))
+            .unwrap();
+    }
+    let summary_interleaved = run(&cfg_interleaved).unwrap();
+    assert_eq!(summary_interleaved.read_pairs_examined, 2);
+    assert_eq!(summary_interleaved.duplicate_pair_records, 2);
+    assert_eq!(
+        output_flags(&cfg_interleaved),
+        vec![
+            (0x1 | 0x4 | 0x40) | DUPLICATE_FLAG,
+            0x0063 | 0x100,
+            0x0063 | DUPLICATE_FLAG,
+            99,
+            0x0093 | DUPLICATE_FLAG,
+            147,
+        ]
+    );
+
+    // Case 3: same QNAME across RGs in different libraries (lib1, lib2) produces 0 duplicates.
+    let mut cfg_libs = config(dir.path());
+    cfg_libs.assume_sorted = false;
+    cfg_libs.input = dir.path().join("same_qname_libs.bam").display().to_string();
+    cfg_libs.inputs = vec![cfg_libs.input.clone()];
+    cfg_libs.output = dir
+        .path()
+        .join("same_qname_libs.out.bam")
+        .display()
+        .to_string();
+    cfg_libs.metrics_file = dir
+        .path()
+        .join("same_qname_libs.metrics")
+        .display()
+        .to_string();
+    {
+        let mut writer = bam::Writer::from_path(
+            &cfg_libs.input,
+            &query_header("queryname", None, "lib2"),
+            bam::Format::Bam,
+        )
+        .unwrap();
+        writer
+            .write(&record(b"shared", "rg1", 99, 100, 200, 40))
+            .unwrap();
+        writer
+            .write(&record(b"shared", "rg2", 99, 100, 200, 15))
+            .unwrap();
+        writer
+            .write(&record(b"shared", "rg1", 147, 200, 100, 40))
+            .unwrap();
+        writer
+            .write(&record(b"shared", "rg2", 147, 200, 100, 15))
+            .unwrap();
+    }
+    let summary_libs = run(&cfg_libs).unwrap();
+    assert_eq!(summary_libs.read_pairs_examined, 2);
+    assert_eq!(summary_libs.duplicate_pair_records, 0);
+    assert_eq!(output_flags(&cfg_libs), vec![99, 99, 147, 147]);
+}

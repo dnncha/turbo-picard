@@ -855,12 +855,30 @@ def summarise(records: list[dict[str, Any]], run_id: str) -> dict[tuple[str, str
 
 def summarise_with_carryover(records: list[dict[str, Any]], run_id: str) -> dict[tuple[str, str, str], list[Entry]]:
     table = summarise(records, run_id)
+    run_hosts = {host for host, _, _ in table}
     earlier = sorted(
         {str(r["run_id"]) for r in records if r["kind"] == "timing" and str(r["run_id"]) < run_id}, reverse=True
     )
     for previous in earlier:
         for key, entries in summarise(records, previous).items():
+            if run_hosts and key[0] not in run_hosts:
+                continue
             if key not in table:
+                table[key] = [
+                    Entry(
+                        tool=entry.tool,
+                        variant=entry.variant,
+                        wall_s=entry.wall_s,
+                        rss=entry.rss,
+                        cpu_s=entry.cpu_s,
+                        threads=entry.threads,
+                        failed=entry.failed,
+                        thread_cpu_s=entry.thread_cpu_s,
+                        git_sha=entry.git_sha,
+                        inherited_from=previous,
+                    )
+                    for entry in entries
+                ]
                 continue
             present = {e.tool for e in table[key]}
             for entry in entries:
@@ -961,7 +979,7 @@ def previous_turbo(records: list[dict[str, Any]], run_id: str, key: tuple[str, s
         r
         for r in records
         if r["kind"] == "timing"
-        and r["run_id"] != run_id
+        and str(r["run_id"]) < run_id
         and r["tool"] == TURBO
         and r["exit_code"] == 0
         and r["repeat"] != "warmup"
@@ -982,16 +1000,40 @@ def mib(value: int) -> str:
 
 def render_scoreboard(records: list[dict[str, Any]], run_id: str) -> tuple[str, list[dict[str, Any]]]:
     table = summarise_with_carryover(records, run_id)
-    accuracy = [r for r in records if r["kind"] == "accuracy" and r["run_id"] == run_id]
-    verdicts = {(r["task"], r["dataset"], r["tool"], r["variant"]): r["verdict"] for r in accuracy}
-    losses = find_losses(table, accuracy)
-    profiles = {
-        (r["task"], r["dataset"], r["variant"]): r["hot"]
+    accuracy_by_key: dict[tuple[str, str, str, str, str], dict[str, Any]] = {
+        (str(r["run_id"]), str(r["task"]), str(r["dataset"]), str(r["tool"]), str(r["variant"])): r
         for r in records
-        if r["kind"] == "profile" and r["run_id"] == run_id
+        if r["kind"] == "accuracy"
+    }
+    verdicts: dict[tuple[str, str, str, str], str] = {}
+    effective_accuracy: list[dict[str, Any]] = []
+    for (_host, task, dataset), entries in table.items():
+        for entry in entries:
+            source_run = entry.inherited_from or run_id
+            acc = accuracy_by_key.get((source_run, task, dataset, entry.tool, entry.variant))
+            if acc is not None:
+                verdicts[(task, dataset, entry.tool, entry.variant)] = str(acc["verdict"])
+                effective_accuracy.append(acc)
+    losses = find_losses(table, effective_accuracy)
+    profiles: dict[tuple[str, str, str, str], Any] = {
+        (str(r["run_id"]), str(r["task"]), str(r["dataset"]), str(r["variant"])): r["hot"]
+        for r in records
+        if r["kind"] == "profile"
     }
     for loss in losses:
-        hot = next((h for (t, d, _), h in profiles.items() if t == loss["task"] and d == loss["dataset"] and h), None)
+        matching_entries = [
+            entry
+            for (host, task, dataset), entries in table.items()
+            if task == loss["task"] and dataset == loss["dataset"] and (loss["host"] == "any" or host == loss["host"])
+            for entry in entries
+            if entry.tool == TURBO
+        ]
+        hot = None
+        for entry in matching_entries:
+            source_run = entry.inherited_from or run_id
+            hot = profiles.get((source_run, loss["task"], loss["dataset"], entry.variant))
+            if hot:
+                break
         if hot:
             loss["hot"] = [f"{row['pct']:.1f}% {clean_symbol(row['symbol'])}" for row in hot[:5]]
     sha = next((r["git_sha"] for r in records if r["run_id"] == run_id), "?")
@@ -1037,8 +1079,8 @@ def render_scoreboard(records: list[dict[str, Any]], run_id: str) -> tuple[str, 
             lines.append(
                 f"| {rank if not entry.failed else '-'} | {name} | {entry.variant} | {wall} | {entry.cpu_s:,.1f} | {mib(entry.rss)} | {speedup} | {verdict} |"
             )
-        before = previous_turbo(records, run_id, (host, task, dataset))
         now = best_per_tool(entries).get(TURBO)
+        before = previous_turbo(records, now.inherited_from or run_id, (host, task, dataset)) if now else None
         if before and now:
             lines.append("")
             lines.append(

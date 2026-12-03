@@ -67,14 +67,22 @@ bottlenecks while keeping Picard's duplicate-selection tie-breaks, tag
 semantics, header conventions, and metrics schemas intact.
 
 Every documented speedup is paired with automated differential parity checks
-against upstream Picard 3.4.0 and 3.5.0. In the saved 32-command small-fixture
-suite, all 32 commands pass parity checks with speedups ranging from 22.88x
-(`SetNmMdAndUqTags`) to 272.12x (`NormalizeFasta`), with a median of 99.51x and
-geometric mean of 84.52x driven by both eliminated JVM startup and native
-throughput. On a public 30x GRCh38 whole-genome alignment (`HG02675`,
-`ERR3242389`, 740,367,510 records), `MarkDuplicates` and `CollectWgsMetrics` cut
-wall time by 3.5x to 26x and peak memory by 11x to 97x while matching upstream
-records and metrics.
+against upstream Picard, with the reference version varying by benchmark (Picard
+3.4.0 for the saved 32-command suite and 30x whole-genome comparisons; Picard
+3.5.0 alongside 3.4.0 in CI parity gates, and Picard 3.5.0 on the 4x
+whole-genome `CollectWgsMetrics` benchmark against Riker). In the saved
+32-command small-fixture suite against Picard 3.4.0, all 32 commands pass parity
+checks with speedups ranging from 22.88x (`SetNmMdAndUqTags`) to 272.12x
+(`NormalizeFasta`), with a median of 99.51x and geometric mean of 84.52x driven
+by both eliminated JVM startup and native throughput. On a public 30x GRCh38
+whole-genome alignment (`HG02675`, `ERR3242389`, 740,367,510 records) against
+Picard 3.4.0, `CollectWgsMetrics` cut wall time by 26x and peak memory by 11x
+with exact metric and histogram parity, while `MarkDuplicates` cut wall time by
+3.6x on Host A (43--59 minutes across two 8-vCPU hosts vs 3 hours 30 minutes)
+and peak memory by 97x while matching metrics, duplicate flags, and SAM
+columns 1--11 across the full genome (subsequent `DT`, `DS`, `DI`, and `PG` tag
+parity was verified on chromosome 21; the full genome has not yet been rerun
+after the `@PG` chaining fix).
 
 # State of the field
 
@@ -128,16 +136,17 @@ plan handles query-grouped (`GO:query`) and queryname-sorted (`SO:queryname` or
 preserving upstream Picard duplicate decisions and output record order.
 
 Genome-scale differential testing uncovered upstream Picard 3.4.0 details that
-small synthetic fixtures never exercise. Matching Picard across all 740,367,510
-records of 30x `HG02675` required reproducing 16-bit Java `short` overflow on
-tile coordinates exceeding `32,767`, splitting duplicate sets into `FR` and `RF`
-orientations before optical-duplicate clustering, and chaining `@PG` header IDs
-when inputs already carry a `MarkDuplicates` program group. On 8-vCPU cloud
-hosts with BAM input, `MarkDuplicates` ran in 43--59 minutes at 354--355 MB peak
-RSS versus Picard's 3 hours 30 minutes at 34.4 GB peak RSS, matching all
-79,289,617 duplicates, metric columns, and alignment columns 1--11 MD5 (with
-chromosome 21 validation across 11,405,002 records confirming exact `DT`, `DS`,
-`DI`, and `PG` tags). `CollectWgsMetrics` finished in 5 minutes 8 seconds at
+small synthetic fixtures never exercise. Matching Picard's duplicate flags,
+metrics, and SAM columns 1--11 across all 740,367,510 records of 30x `HG02675`
+required reproducing 16-bit Java `short` overflow on tile coordinates exceeding
+`32,767`, splitting duplicate sets into `FR` and `RF` orientations before
+optical-duplicate clustering, and chaining `@PG` header IDs when inputs already
+carry a `MarkDuplicates` program group. On 8-vCPU cloud hosts with BAM input,
+`MarkDuplicates` ran in 43--59 minutes at 354--355 MB peak RSS versus Picard's
+3 hours 30 minutes at 34.4 GB peak RSS, matching all 79,289,617 duplicates,
+metric columns, and alignment columns 1--11 MD5 (with chromosome 21 validation
+across 11,405,002 records confirming exact `DT`, `DS`, `DI`, and `PG` tags; the
+full genome has not yet been rerun after the `@PG` fix). `CollectWgsMetrics` finished in 5 minutes 8 seconds at
 352 MB RSS versus 2 hours 13 minutes 55 seconds at 4.0 GB RSS with exact metric
 and histogram parity. On CRAM input for the same sample, where Picard 3.5.0
 failed on unmapped `.crai` slice handling, `turbo-picard` completed

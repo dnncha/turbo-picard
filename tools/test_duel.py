@@ -216,6 +216,72 @@ class ReportTests(unittest.TestCase):
         _, losses = duel.render_scoreboard(slower, "20261124T000000Z-c")
         assert [loss["kind"] for loss in losses] == ["speed"]
 
+    def test_partial_rerun_preserves_omitted_dataset_cells_and_losses(self) -> None:
+        other_host = {"cpu_model": "Other CPU", "nproc": 8, "mem_gb": 50, "os": "linux"}
+        records = [
+            timing("turbo-picard", 200.0, run_id="20261122T000000Z-other", dataset="10x", host=other_host),
+            timing("turbo-picard", 300.0, run_id="20261123T000000Z-a", dataset="4x", task="wgs"),
+            timing("riker", 200.0, run_id="20261123T000000Z-a", dataset="4x", task="wgs"),
+            timing(
+                "turbo-picard",
+                1.0,
+                run_id="20261123T000000Z-a",
+                dataset="15x",
+                task="markdup-qgroup",
+                exit_code=3,
+            ),
+            timing(
+                "dupblaster",
+                50.0,
+                run_id="20261123T000000Z-a",
+                dataset="15x",
+                task="markdup-qgroup",
+            ),
+            timing("turbo-picard", 400.0, run_id="20261123T000000Z-a", dataset="15x", task="multi"),
+            timing("riker", 150.0, run_id="20261123T000000Z-a", dataset="15x", task="multi"),
+            {
+                "schema": duel.SCHEMA,
+                "kind": "profile",
+                "run_id": "20261123T000000Z-a",
+                "git_sha": "abc123",
+                "host": HOST,
+                "task": "multi",
+                "dataset": "15x",
+                "tool": "turbo-picard",
+                "variant": "default",
+                "hot": [{"pct": 42.5, "dso": "turbo-picard", "symbol": "hotspot_fn"}],
+            },
+            {
+                "schema": duel.SCHEMA,
+                "kind": "accuracy",
+                "run_id": "20261123T000000Z-a",
+                "git_sha": "abc123",
+                "task": "multi",
+                "dataset": "15x",
+                "tool": "turbo-picard",
+                "variant": "default",
+                "against": "picard",
+                "verdict": "exact",
+                "detail": {},
+            },
+            # Partial 4x-only turbo rerun fixes the 4x wgs speed loss, omits 15x completely.
+            timing("turbo-picard", 150.0, run_id="20261124T000000Z-b", dataset="4x", task="wgs"),
+        ]
+        markdown, losses = duel.render_scoreboard(records, "20261124T000000Z-b")
+        assert "## markdup-qgroup · 15x · Test CPU x8" in markdown
+        assert "## multi · 15x · Test CPU x8" in markdown
+        assert "10x · Other CPU" not in markdown
+        assert "**turbo-picard** (from 20261123T000000Z-a)" in markdown
+        assert [(loss["kind"], loss["task"], loss["dataset"]) for loss in losses] == [
+            ("refused", "markdup-qgroup", "15x"),
+            ("speed", "multi", "15x"),
+        ]
+        assert losses[1]["hot"] == ["42.5% hotspot_fn"]
+        multi_section = markdown.split("## multi · 15x · Test CPU x8")[1].split("## wgs · 4x")[0]
+        assert "turbo-picard trend on this host" not in multi_section
+        expected_row = "| 2 | **turbo-picard** (from 20261123T000000Z-a) | default | 400.0 | 800.0 | 100 |  | exact |"
+        assert expected_row in multi_section
+
     def test_scratch_is_emptied_between_rounds_and_after_a_task(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "4x" / "markdup-coord"

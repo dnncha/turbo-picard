@@ -114,3 +114,10 @@ your task. Use matching options and resource budgets. Retain upstream Picard
 until the comparison and the relevant downstream checks pass. A mismatch is a
 useful, actionable report: preserve the evidence rather than changing a
 comparison rule just to turn the result green.
+
+Share redacted matches, mismatches, unsupported options, or workflow blockers
+through the `trial report issue form
+<https://github.com/dnncha/turbo-picard/issues/new?template=trial-report.yml>`__
+(or comment on the `public trial report thread
+<https://github.com/dnncha/turbo-picard/issues/4>`__). Keep private inputs and
+unredacted run directories local.
