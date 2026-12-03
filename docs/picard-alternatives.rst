@@ -5,9 +5,6 @@ Picard alternatives for bioinformatics workflows
 
    Looking for a quick side-by-side summary? See `Choose a tool for your workflow <https://turbo-picard.readthedocs.io/en/latest/compare/>`_ and :doc:`turbo-picard-vs-riker`.
 
-.. meta::
-   :keywords: Picard alternatives, bioinformatics, duplicate marking, MarkDuplicates, samtools, Riker, FastDup, SAM, BAM, CRAM, sequencing QC
-
 The right alternative to Broad Picard depends on what can change in your pipeline
 and which exact outputs downstream tools expect.
 
@@ -63,7 +60,7 @@ Comparison by workflow
        stage followed by coordinate sorting
      - Duplicate tags and supplementary-read handling are not identical to
        every Picard mode
-   * - `Sambamba <https://lomereiter.github.io/sambamba/docs/sambamba-markdup.html>`_
+   * - `Sambamba <https://biod.github.io/sambamba/docs/sambamba-markdup.html>`_
      - Parallel BAM processing and duplicate marking on coordinate-sorted BAM
      - Its own subcommands and options rather than Picard-compatible arguments
      - Validate duplicate flags, metrics, and downstream parser expectations
@@ -119,7 +116,7 @@ Primary references
 
 * `Broad Picard <https://github.com/broadinstitute/picard>`_
 * `samtools duplicate-marking workflow <https://www.htslib.org/algorithms/duplicate.html>`_
-* `Sambamba markdup documentation <https://lomereiter.github.io/sambamba/docs/sambamba-markdup.html>`_
+* `Sambamba markdup documentation <https://biod.github.io/sambamba/docs/sambamba-markdup.html>`_
 * `SAMBLASTER paper <https://doi.org/10.1093/bioinformatics/btu314>`_
 * `FastDup paper <https://doi.org/10.1093/bioinformatics/btaf633>`_
 * `riker repository <https://github.com/fulcrumgenomics/riker>`_

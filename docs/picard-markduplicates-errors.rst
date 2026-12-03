@@ -1,6 +1,10 @@
 Picard MarkDuplicates errors: heap space, GC overhead and disk space
 ====================================================================
 
+.. note::
+
+   Looking for a quick diagnosis checklist and bounded-memory trial guide? See `MarkDuplicates memory failure guide <https://turbo-picard.readthedocs.io/en/latest/solutions/markduplicates-memory/>`_.
+
 Most failed ``MarkDuplicates`` runs end in one of five messages. Each one
 points at a different limit, and a bigger ``-Xmx`` fixes only some of them.
 Find your message below, apply the Picard fix first, and consider a native

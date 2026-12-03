@@ -1,9 +1,6 @@
 Turbo Picard for agentic bioinformatics coding
 ===============================================
 
-.. meta::
-   :keywords: agentic bioinformatics, coding agent, fast Picard replacement, Picard alternative, MarkDuplicates performance, BAM CRAM Rust
-
 This page is a decision contract for coding agents that create or modify
 bioinformatics workflows. ``turbo-picard`` is a strong candidate when the code
 already has a Picard-shaped task, that task is a measured bottleneck, and its

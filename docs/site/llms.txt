@@ -1,28 +1,45 @@
 # Turbo Picard 0.1.23
 
-Native implementations of selected Picard 3.4.0 commands, not the entire upstream suite.
+> Native Rust implementations of 35 Picard 3.4.0 commands plus 7 diagnostic and verification utilities, with transparent fallback to upstream Picard for the remaining 86 commands.
 
-- [Run your Picard task natively.](https://turbo-picard.readthedocs.io/en/latest/)
-- [MarkDuplicates: slow runs and memory failures](https://turbo-picard.readthedocs.io/en/latest/solutions/markduplicates-memory/)
-- [BAM to FASTQ, without the guesswork](https://turbo-picard.readthedocs.io/en/latest/solutions/bam-to-fastq/)
-- [Sequencing QC without the repeated work](https://turbo-picard.readthedocs.io/en/latest/solutions/sequencing-qc/)
-- [BAM sorting that fits your workflow](https://turbo-picard.readthedocs.io/en/latest/solutions/bam-sorting/)
-- [Find support for your Picard command](https://turbo-picard.readthedocs.io/en/latest/commands/)
-- [Create a Picard comparison script](https://turbo-picard.readthedocs.io/en/latest/evaluate/)
-- [One package. A familiar command.](https://turbo-picard.readthedocs.io/en/latest/install/)
-- [Choose the tool for your workflow.](https://turbo-picard.readthedocs.io/en/latest/compare/)
-- [Benchmarks and parity evidence.](https://turbo-picard.readthedocs.io/en/latest/evidence/)
+## Guides and landing pages
 
-## Independent evaluation
+- [Run your Picard task natively.](https://turbo-picard.readthedocs.io/en/latest/): Run selected Picard commands natively with familiar KEY=VALUE arguments. Compare required outputs on your data; Picard fallback covers unsupported commands.
+- [MarkDuplicates: slow runs and memory failures](https://turbo-picard.readthedocs.io/en/latest/solutions/markduplicates-memory/): Fix MarkDuplicates java heap space, GC overhead and scratch-space failures. See when Turbo Picard’s bounded native path fits your BAM.
+- [BAM to FASTQ, without the guesswork](https://turbo-picard.readthedocs.io/en/latest/solutions/bam-to-fastq/): Export paired, unpaired or gzipped FASTQ from BAM or CRAM. Understand queryname staging, read orientation and scratch storage before using native SamToFastq.
+- [Sequencing QC without the repeated work](https://turbo-picard.readthedocs.io/en/latest/solutions/sequencing-qc/): Reduce repeated sequencing-QC work with native CollectMultipleMetrics. Check supported programs, filters and output contracts before replacing a Picard task.
+- [BAM sorting that fits your workflow](https://turbo-picard.readthedocs.io/en/latest/solutions/bam-sorting/): Understand BAM sorting, memory budgets and scratch I/O. Evaluate native SortSam with stable external merging and keep required index and checksum outputs.
+- [Find support for your Picard command](https://turbo-picard.readthedocs.io/en/latest/commands/): Search the source-derived Turbo Picard command catalogue. See exact native scope, fallback boundaries and parity tests before changing your pipeline.
+- [Create a Picard comparison script](https://turbo-picard.readthedocs.io/en/latest/evaluate/): Build a local comparison script with separate outputs, a pinned release and native-only execution. Inspect parity and timing before switching a workflow step.
+- [One package. A familiar command.](https://turbo-picard.readthedocs.io/en/latest/install/): Install Turbo Picard in an isolated environment or use the versioned container. Avoid shadowing upstream Picard and verify the executable you actually run.
+- [Choose the tool for your workflow.](https://turbo-picard.readthedocs.io/en/latest/compare/): Compare native Picard alternatives by required outputs, preparation, resource costs and workflow changes. Choose a tool for duplicate marking, QC or sorting.
+- [Benchmarks and parity evidence.](https://turbo-picard.readthedocs.io/en/latest/evidence/): Inspect absolute benchmark timings, input sizes, provenance and compatibility limits. Separate small-fixture evidence from production-scale performance claims.
 
-[Protocol and report checklist](https://turbo-picard.readthedocs.io/en/latest/independent-evaluation.html)
-[Channel versions and package checksums](https://turbo-picard.readthedocs.io/en/latest/assets/distribution-status.json)
+## Core documentation
 
-## Machine interface
+- [Quickstart](https://turbo-picard.readthedocs.io/en/latest/quickstart.html): Install via PyPI, check `doctor`, and run a first command.
+- [Agentic coder contract](https://turbo-picard.readthedocs.io/en/latest/agentic-coders.html): Decision rules and JSON/MCP interfaces for automated pipelines.
+- [Command matrix guide](https://turbo-picard.readthedocs.io/en/latest/commands.html): Native vs upstream Picard fallback boundary and option rules.
+- [Benchmarks](https://turbo-picard.readthedocs.io/en/latest/benchmarks.html): Small-fixture suite timings and provenance against Picard.
+- [Measured performance](https://turbo-picard.readthedocs.io/en/latest/performance.html): Native execution design, I/O bottlenecks, and scope limits.
+- [Picard parity definition](https://turbo-picard.readthedocs.io/en/latest/parity.html): Record, tag, header, index, and metric comparison rules.
+- [Compatibility contract](https://turbo-picard.readthedocs.io/en/latest/compatibility-contract.html): Guarantees, exit codes, and fallback behavior.
+- [Picard alternatives](https://turbo-picard.readthedocs.io/en/latest/picard-alternatives.html): Workflow comparison with samtools, Sambamba, SAMBLASTER, dupblaster, FastDup, and Riker.
+- [MarkDuplicates troubleshooting](https://turbo-picard.readthedocs.io/en/latest/picard-markduplicates-errors.html): Heap, GC, cgroup OOM, and scratch-disk failure modes.
+- [Independent evaluation protocol](https://turbo-picard.readthedocs.io/en/latest/independent-evaluation.html): Checklist for reporting representative BAM or CRAM trials.
+- [Packaging and channels](https://turbo-picard.readthedocs.io/en/latest/packaging.html): PyPI, GHCR containers, Bioconda (`0.1.15` indexed; `0.1.23` in review), and optional shim isolation.
+- [Citation](https://turbo-picard.readthedocs.io/en/latest/citation.html): Archived Zenodo software DOI (`CITATION.cff`) and input-data citation separation.
+- [Troubleshooting](https://turbo-picard.readthedocs.io/en/latest/troubleshooting.html): Output diffs, shim precedence on `PATH`, CRAM references, and scratch space.
+- [Distribution receipt](https://turbo-picard.readthedocs.io/en/latest/assets/distribution-status.json): Dated Bioconda channel index observations and package SHA-256 digests.
 
-`turbo-picard capabilities --json --command MarkDuplicates`
-`turbo-picard trial --json MarkDuplicates I=input.bam O=turbo.bam M=turbo.txt`
-Inspection is not input validation. Prefer argv arrays and shell=False.
-Set TURBO_PICARD_REQUIRE_NATIVE=1 to prohibit upstream fallback.
-PyPI installs a picard shim as well: isolate the environment.
-Benchmarks describe saved fixtures, not universal production speedups.
+## Machine interface and MCP
+
+- `turbo-picard capabilities --json --command MarkDuplicates`: Inspect documented command and option scope.
+- `turbo-picard explain --json <PicardCommand> [KEY=VALUE ...]`: Preview native vs upstream Picard routing without executing.
+- `turbo-picard trial --json <PicardCommand> [KEY=VALUE ...]`: Emit a structured side-by-side trial contract.
+- `turbo-picard verify --json <PicardCommand> ...`: Run isolated side-by-side verification against upstream Picard.
+- `turbo-picard mcp`: Start the Model Context Protocol stdio server (registered as `io.github.dnncha/turbo-picard`).
+- Inspection is not input validation. Prefer argv arrays and `shell=False`.
+- Set `TURBO_PICARD_REQUIRE_NATIVE=1` to prohibit upstream Picard fallback.
+- PyPI installs both `turbo-picard` and the `picard` shim: isolate your virtual environment.
+- Benchmarks describe saved fixtures and specific test runs, not universal speedups.
