@@ -3,7 +3,7 @@ Picard alternatives for bioinformatics workflows
 
 .. note::
 
-   Looking for a quick side-by-side summary? See `Choose a tool for your workflow <https://turbo-picard.readthedocs.io/en/latest/compare/>`_ and :doc:`turbo-picard-vs-riker`.
+   **Canonical comparison guide:** The up-to-date side-by-side leaderboard (including 30x GRCh38 WGS timings, 1-CPU ``MarkDuplicates`` runs, ``mosdepth``, and ``MarkDuplicatesSpark`` notes) lives on the `Compare Picard alternatives page <https://turbo-picard.readthedocs.io/en/latest/compare/>`_. See also :doc:`turbo-picard-vs-riker`.
 
 The right alternative to Broad Picard depends on what can change in your pipeline
 and which exact outputs downstream tools expect.

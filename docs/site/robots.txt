@@ -1,3 +1,4 @@
 User-agent: *
 Allow: /
+Disallow: /en/latest/_sources/
 Sitemap: https://turbo-picard.readthedocs.io/en/latest/sitemap.xml

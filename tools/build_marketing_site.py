@@ -5,6 +5,7 @@ import argparse
 import html
 import importlib
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -16,78 +17,117 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "https://turbo-picard.readthedocs.io/en/latest/"
 REPO = "https://github.com/dnncha/turbo-picard"
+SITE_LASTMOD = "2026-12-03"
+EXCLUDED_SITEMAP_STEMS = frozenset({"picard-alternatives"})
 PAGES = [
     (
         "",
-        "Turbo Picard | Native tools for existing Picard workflows",
-        "Run selected Picard commands natively with familiar KEY=VALUE arguments. Compare required outputs on your data; Picard fallback covers unsupported commands.",
+        "Turbo Picard: Fast Rust Picard Tools (MarkDuplicates & QC)",
+        "Fast Rust implementations of selected Picard commands (MarkDuplicates, SortSam, CollectWgsMetrics, SamToFastq) with no JVM; fallback covers unsupported commands.",
         "Run your Picard task natively.",
         "home",
     ),
     (
         "solutions/markduplicates-memory/",
-        "Picard MarkDuplicates slow or out of memory? | Turbo Picard",
-        "Fix MarkDuplicates java heap space, GC overhead and scratch-space failures. See when Turbo Picard\u2019s bounded native path fits your BAM.",
-        "MarkDuplicates: slow runs and memory failures",
+        "Picard MarkDuplicates Slow or OOM? Rust Fix | Turbo Picard",
+        "Fix Picard and GATK4 MarkDuplicates slow runs, Java heap space, GC overhead, and exit 137 OOM kills with bounded native Rust execution and Picard parity.",
+        "Picard MarkDuplicates: fix slow runs and out-of-memory failures",
         "markduplicates",
     ),
     (
         "solutions/bam-to-fastq/",
-        "Picard SamToFastq: Bounded BAM to FASTQ | Turbo Picard",
-        "Export paired, unpaired or gzipped FASTQ from BAM or CRAM. Understand queryname staging, read orientation and scratch storage before using native SamToFastq.",
-        "BAM to FASTQ, without the guesswork",
+        "Picard SamToFastq in Rust: Fast BAM to FASTQ | Turbo Picard",
+        "Convert coordinate- or queryname-sorted BAM and CRAM to paired gzip FASTQ with Picard SamToFastq flags, bounded TMP_DIR staging, and exact read orientation.",
+        "Picard SamToFastq in Rust: fast BAM and CRAM to FASTQ",
         "fastq",
     ),
     (
         "solutions/sequencing-qc/",
-        "Faster Picard CollectMultipleMetrics QC | Turbo Picard",
-        "Reduce repeated sequencing-QC work with native CollectMultipleMetrics. Check supported programs, filters and output contracts before replacing a Picard task.",
-        "Sequencing QC without the repeated work",
+        "Faster Picard CollectWgsMetrics & QC in Rust | Turbo Picard",
+        "Run Picard CollectWgsMetrics, CollectMultipleMetrics, CollectHsMetrics, and CollectRnaSeqMetrics in Rust\u2014up to 26x-47x faster with 11x less RAM and parity.",
+        "Faster Picard CollectWgsMetrics and CollectMultipleMetrics",
         "qc",
     ),
     (
         "solutions/bam-sorting/",
-        "Picard SortSam: Memory & Scratch Space | Turbo Picard",
-        "Understand BAM sorting, memory budgets and scratch I/O. Evaluate native SortSam with stable external merging and keep required index and checksum outputs.",
-        "BAM sorting that fits your workflow",
+        "Faster Picard SortSam & MergeSamFiles in Rust | Turbo Picard",
+        "Speed up Picard SortSam and MergeSamFiles with parallel Rust external sorting and k-way merges\u20144.3x-6.6x faster with bounded scratch disk and Picard parity.",
+        "Picard SortSam and MergeSamFiles in Rust: bounded BAM sorting",
         "sorting",
     ),
     (
         "commands/",
-        "Turbo Picard command support — native, scoped and fallback",
-        "Search the source-derived Turbo Picard command catalogue. See exact native scope, fallback boundaries and parity tests before changing your pipeline.",
-        "Find support for your Picard command",
+        "Supported Picard Commands in Rust (128 Tools) | Turbo Picard",
+        "Search all 128 Picard 3.4.0 commands in Turbo Picard: 35 native Rust commands, 7 utilities, and 86 upstream Picard fallback tools with exact option scopes.",
+        "Supported Picard commands: native Rust vs upstream fallback",
         "commands",
     ),
     (
         "evaluate/",
-        "Compare Turbo Picard with Picard on your own BAM or CRAM",
-        "Build a local comparison script with separate outputs, a pinned release and native-only execution. Inspect parity and timing before switching a workflow step.",
-        "Create a Picard comparison script",
+        "Verify Turbo Picard vs Picard Parity on Your BAM or CRAM",
+        "Generate a local side-by-side script comparing Turbo Picard and upstream Picard on your own BAM or CRAM with separate outputs, pinned versions, and parity.",
+        "Compare Turbo Picard and Picard side by side on your BAM or CRAM",
         "evaluate",
     ),
     (
         "install/",
-        "Install Turbo Picard on Linux or macOS — PyPI and Docker",
-        "Install Turbo Picard in an isolated environment or use the versioned container. Avoid shadowing upstream Picard and verify the executable you actually run.",
-        "One package. A familiar command.",
+        "Install Turbo Picard (PyPI, Docker, Bioconda) | Linux/macOS",
+        "Install Turbo Picard on Linux (x86_64, ARM64) or macOS via PyPI wheels, Docker (GHCR), or Bioconda without shadowing upstream Picard in your pipeline.",
+        "Install Turbo Picard on Linux and macOS (PyPI, Docker, Bioconda)",
         "install",
     ),
     (
         "compare/",
-        "Picard Alternatives: Turbo Picard, Riker & FastDup",
-        "Compare native Picard alternatives by required outputs, preparation, resource costs and workflow changes. Choose a tool for duplicate marking, QC or sorting.",
-        "Choose the tool for your workflow.",
+        "Picard Alternatives: Turbo Picard, Riker, FastDup & samtools",
+        "Compare Picard alternatives for MarkDuplicates, CollectWgsMetrics, and SortSam: Turbo Picard, Riker, FastDup, samtools, Sambamba, and dupblaster on real WGS.",
+        "Picard alternatives: Turbo Picard, Riker, FastDup, and samtools",
         "compare",
     ),
     (
         "evidence/",
-        "Turbo Picard benchmarks, parity and release evidence",
-        "Inspect absolute benchmark timings, input sizes, provenance and compatibility limits. Separate small-fixture evidence from production-scale performance claims.",
-        "Benchmarks and parity evidence.",
+        "Turbo Picard vs Picard & Riker Benchmarks (30x WGS Parity)",
+        "Reproducible 30x GRCh38 WGS benchmarks for MarkDuplicates and CollectWgsMetrics vs Picard, Riker, FastDup, and samtools, plus the 32-command parity suite.",
+        "Turbo Picard benchmarks: 30x WGS vs Picard, Riker, and FastDup",
         "evidence",
     ),
 ]
+
+COMMAND_GUIDE_LINKS: dict[str, list[tuple[str, str]]] = {
+    "MarkDuplicates": [
+        ("../solutions/markduplicates-memory/", "MarkDuplicates speed & memory guide"),
+        (f"{BASE}picard-markduplicates-errors.html", "Troubleshoot MarkDuplicates errors"),
+    ],
+    "CollectWgsMetrics": [("../solutions/sequencing-qc/", "Sequencing QC & WGS guide")],
+    "CollectMultipleMetrics": [("../solutions/sequencing-qc/", "Sequencing QC & WGS guide")],
+    "CollectHsMetrics": [("../solutions/sequencing-qc/", "Sequencing QC & WGS guide")],
+    "CollectRnaSeqMetrics": [("../solutions/sequencing-qc/", "Sequencing QC & WGS guide")],
+    "CollectSamErrorMetrics": [("../solutions/sequencing-qc/", "Sequencing QC & WGS guide")],
+    "SortSam": [("../solutions/bam-sorting/", "BAM sorting & merging guide")],
+    "MergeSamFiles": [("../solutions/bam-sorting/", "BAM sorting & merging guide")],
+    "SamToFastq": [("../solutions/bam-to-fastq/", "BAM to FASTQ export guide")],
+    "FastqToSam": [("../solutions/bam-to-fastq/", "BAM to FASTQ export guide")],
+}
+
+HOME_FAQS: list[tuple[str, str]] = [
+    (
+        "Can this replace all of Picard?",
+        "No. This is not a full Picard suite: 42 commands have native or scoped-native Rust implementations and 86 require upstream Picard fallback. Check your exact command and options first, or read the full FAQ.",
+    ),
+    (
+        "How does it compare to Riker, FastDup, and samtools?",
+        "Turbo Picard is the only Rust tool keeping Picard\u2019s CLI and Picard-identical outputs across both duplicate marking and QC. On 4x GRCh38 WGS QC, it matched Picard 3.5.0 while running ~46x faster than Picard and 1.3x faster with 4.0x less RAM than riker wgs. On 1-CPU MarkDuplicates (paired-600k), it beat Picard (5.15x faster, 11.2x less RAM), FastDup (4.1x less RAM), and the samtools markdup pipeline (1.88x faster).",
+    ),
+    (
+        "Do I need Java or a GPU?",
+        "Native commands run on the CPU with no Java or GPU required. Keep Java + picard.jar available only if you want fallback for unsupported commands or to run side-by-side comparisons.",
+    ),
+    (
+        "What about PDF charts and reproducibility?",
+        "Metrics text and histograms match Picard\u2019s contract; chart sidecars are lightweight PDF summaries rather than full R plots. Pin versions via PyPI, Docker, or Bioconda and verify representative data before rollout.",
+    ),
+]
+
+ARTICLE_ROUTE_KEYS = frozenset({"markduplicates", "fastq", "qc", "sorting", "compare", "evidence"})
 
 
 def esc(value: object) -> str:
@@ -121,13 +161,16 @@ def command_catalogue(matrix: dict[str, Any]) -> str:
             if status != "fallback-only"
             else "No native implementation in this release. Keep upstream Picard for this task; delegation is not a speedup."
         )
-        parity = (
-            f'<a href="{REPO}/blob/v{{{{VERSION}}}}/{esc(c["parity_script"])}">Read the parity test ↗</a>'
-            if c.get("parity_script")
-            else ""
-        )
+        detail_links: list[str] = []
+        if c.get("parity_script"):
+            detail_links.append(
+                f'<a href="{REPO}/blob/v{{{{VERSION}}}}/{esc(c["parity_script"])}">Read the parity test ↗</a>'
+            )
+        for href, label in COMMAND_GUIDE_LINKS.get(name, []):
+            detail_links.append(f'<a href="{esc(href)}">{esc(label)} →</a>')
+        links_html = " · ".join(detail_links)
         cards.append(
-            f'<article class="command-row" id="{esc(name)}" data-command="{esc(name)}" data-status="{esc(status)}"><div><h2>{esc(name)}</h2><span class="badge {esc(status)}">{badge}</span></div><p>{esc(scope)}</p><details><summary>Scope and verification</summary><p><strong>Boundary:</strong> {esc(c["fallback_scope"])}</p>{parity}</details></article>'
+            f'<article class="command-row" id="{esc(name)}" data-command="{esc(name)}" data-status="{esc(status)}"><div><h2>{esc(name)}</h2><span class="badge {esc(status)}">{badge}</span></div><p>{esc(scope)}</p><details><summary>Scope and verification</summary><p><strong>Boundary:</strong> {esc(c["fallback_scope"])}</p>{links_html}</details></article>'
         )
     return "\n".join(cards)
 
@@ -222,9 +265,18 @@ def render_llms_txt(version: str, matrix: dict[str, Any]) -> bytes:
         "",
         (
             f"> Native Rust implementations of {picard_native_count} Picard {picard_ref} commands "
-            f"plus {utility_count} diagnostic and verification utilities, with transparent fallback "
-            f"to upstream Picard for the remaining {fallback_count} commands."
+            f"plus {utility_count} diagnostic and verification utilities, accepting Picard KEY=VALUE "
+            f"and GATK4 --kebab-case flags in Nextflow, nf-core, WDL, Snakemake, and shell pipelines, "
+            f"with transparent fallback to upstream Picard for the remaining {fallback_count} commands."
         ),
+        "",
+        "## Key capabilities and measured WGS comparisons",
+        "",
+        "- Flagship native commands: `MarkDuplicates`, `SortSam`, `MergeSamFiles`, `SamToFastq`, `FastqToSam`, `FixMateInformation`, `BuildBamIndex`, `CollectWgsMetrics`, `CollectMultipleMetrics`, `CollectHsMetrics`, `CollectRnaSeqMetrics`, `CollectSamErrorMetrics`, `SortVcf`, `MergeVcfs`, `GatherVcfs`, `LiftoverVcf`.",
+        "- 30x GRCh38 WGS `CollectWgsMetrics` vs Picard 3.4.0 (Colab): 5 m 08 s / 352 MB vs 2 h 13 m 55 s / 4.0 GB (26x faster, 11x less RAM, exact metric parity); direct CRAM reading in 4 m 53 s / 689 MB.",
+        "- 30x GRCh38 WGS `MarkDuplicates` vs Picard 3.4.0 (Colab): 59 m 01 s / 355 MB vs 3 h 30 m 07 s / 34.4 GB on Host A (3.6x faster, 97x less RAM); exact cols 1-11 MD5 parity verified on Host B (43 m 07 s / 354 MB).",
+        "- 4x GRCh38 WGS `CollectWgsMetrics` vs Riker 0.5.0 & Picard 3.5.0 (6 threads): 21.8-22.6 s / 125 MB vs Riker 29.7 s / 504 MB (1.3x faster, 4.0x less RAM; exact Picard parity) and Picard 1,033.8 s / 1,468 MB.",
+        "- 1-CPU `MarkDuplicates` (`paired-600k`) vs FastDup & samtools: 1.054 s / 94.1 MiB vs FastDup 1.131 s / 383.8 MiB (4.1x less RAM), `samtools markdup` pipeline 1.982 s / 235.7 MiB (1.88x faster), and Picard 3.4.0 5.423 s / 1,052.6 MiB (5.15x faster, 11.2x less RAM; exact Picard parity).",
         "",
         "## Guides and landing pages",
         "",
@@ -243,7 +295,8 @@ def render_llms_txt(version: str, matrix: dict[str, Any]) -> bytes:
             f"- [Measured performance]({BASE}performance.html): Native execution design, I/O bottlenecks, and scope limits.",
             f"- [Picard parity definition]({BASE}parity.html): Record, tag, header, index, and metric comparison rules.",
             f"- [Compatibility contract]({BASE}compatibility-contract.html): Guarantees, exit codes, and fallback behavior.",
-            f"- [Picard alternatives]({BASE}picard-alternatives.html): Workflow comparison with samtools, Sambamba, SAMBLASTER, dupblaster, FastDup, and Riker.",
+            f"- [Picard vs Riker]({BASE}turbo-picard-vs-riker.html): Sequencing QC overlap, WGS speed/RAM comparisons, and metric contracts.",
+            f"- [MarkDuplicates slow & memory analysis]({BASE}picard-markduplicates-slow-memory-alternatives.html): Why Picard gets slow and how to test a bounded Rust path safely.",
             f"- [MarkDuplicates troubleshooting]({BASE}picard-markduplicates-errors.html): Heap, GC, cgroup OOM, and scratch-disk failure modes.",
             f"- [Independent evaluation protocol]({BASE}independent-evaluation.html): Checklist for reporting representative BAM or CRAM trials.",
             f"- [Packaging and channels]({BASE}packaging.html): PyPI, GHCR containers, Bioconda (`0.1.15` indexed in the dated receipt; upstream recipe updates in review), and optional shim isolation.",
@@ -268,6 +321,66 @@ def render_llms_txt(version: str, matrix: dict[str, Any]) -> bytes:
     return "\n".join(lines).encode("utf-8")
 
 
+def _software_node(version: str, same_as: list[str], *, full: bool) -> dict[str, Any]:
+    node: dict[str, Any] = {
+        "@type": "SoftwareApplication",
+        "@id": BASE + "#software",
+        "name": "Turbo Picard",
+        "alternateName": "turbo-picard",
+        "applicationCategory": "DeveloperApplication",
+        "applicationSubCategory": "Bioinformatics",
+        "operatingSystem": "Linux, macOS",
+        "softwareVersion": version,
+        "url": BASE,
+        "downloadUrl": "https://pypi.org/project/turbo-picard/",
+        "installUrl": BASE + "install/",
+        "license": "https://spdx.org/licenses/MIT.html",
+        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+    }
+    if full:
+        node.update(
+            {
+                "author": {
+                    "@type": "Person",
+                    "name": "Donncha O'Toole",
+                    "url": "https://orcid.org/0009-0003-5012-7229",
+                    "sameAs": "https://orcid.org/0009-0003-5012-7229",
+                },
+                "sameAs": same_as,
+                "image": {"@id": BASE + "#primaryimage"},
+                "softwareHelp": BASE + "quickstart.html",
+                "releaseNotes": f"{REPO}/releases/tag/v{version}",
+                "keywords": [
+                    "Picard",
+                    "MarkDuplicates",
+                    "CollectWgsMetrics",
+                    "CollectMultipleMetrics",
+                    "SortSam",
+                    "SamToFastq",
+                    "BAM",
+                    "CRAM",
+                    "VCF",
+                    "Rust",
+                    "bioinformatics",
+                    "GATK",
+                    "Nextflow",
+                    "WDL",
+                    "Snakemake",
+                ],
+                "featureList": [
+                    "Native Rust MarkDuplicates with bounded two-pass external planner and Picard parity",
+                    "Parallel CollectWgsMetrics and single-pass CollectMultipleMetrics sequencing QC",
+                    "Multi-threaded SortSam and MergeSamFiles external BAM/CRAM/SAM sorting",
+                    "Bounded SamToFastq and FastqToSam BAM/CRAM/FASTQ conversion",
+                    "Classic Picard KEY=VALUE and GATK4 --kebab-case flag parsing",
+                    "Transparent upstream Picard fallback and MCP stdio server",
+                ],
+                "description": "Picard-compatible Rust implementations of MarkDuplicates, SortSam, SamToFastq and sequencing-QC commands, with fallback to upstream Picard.",
+            }
+        )
+    return node
+
+
 def render_all(root: Path = ROOT) -> dict[str, bytes]:
     version = workspace_version(root)
     same_as = citation_same_as(root)
@@ -277,6 +390,12 @@ def render_all(root: Path = ROOT) -> dict[str, bytes]:
         raise ValueError("benchmark count does not match evidence")
     manifest = json.loads((root / "benchmarks/real-data/manifest.json").read_text())
     chrome = (root / "website/layout.html").read_text()
+    author_person: dict[str, Any] = {
+        "@type": "Person",
+        "name": "Donncha O'Toole",
+        "url": "https://orcid.org/0009-0003-5012-7229",
+        "sameAs": "https://orcid.org/0009-0003-5012-7229",
+    }
     files: dict[str, bytes] = {}
     for route, title, description, heading, key in PAGES:
         p = prefix(route)
@@ -287,51 +406,30 @@ def render_all(root: Path = ROOT) -> dict[str, bytes]:
             "name": title,
             "description": description,
             "url": page_url,
+            "dateModified": SITE_LASTMOD,
             "inLanguage": "en",
             "isPartOf": {"@id": BASE + "#website"},
             "primaryImageOfPage": {"@id": BASE + "#primaryimage"},
         }
-        graph: list[dict[str, Any]] = [webpage]
+        website_node: dict[str, Any] = {
+            "@type": "WebSite",
+            "@id": BASE + "#website",
+            "name": "Turbo Picard",
+            "alternateName": "turbo-picard",
+            "url": BASE,
+            "inLanguage": "en",
+        }
+        image_node: dict[str, Any] = {
+            "@type": "ImageObject",
+            "@id": BASE + "#primaryimage",
+            "url": BASE + "assets/competitor-card.png",
+            "width": 2560,
+            "height": 1280,
+        }
+        graph: list[dict[str, Any]] = [webpage, website_node, image_node]
         if not route:
             graph += [
-                {
-                    "@type": "WebSite",
-                    "@id": BASE + "#website",
-                    "name": "Turbo Picard",
-                    "alternateName": "turbo-picard",
-                    "url": BASE,
-                    "inLanguage": "en",
-                },
-                {
-                    "@type": "ImageObject",
-                    "@id": BASE + "#primaryimage",
-                    "url": BASE + "assets/competitor-card.png",
-                    "width": 2560,
-                    "height": 1280,
-                },
-                {
-                    "@type": "SoftwareApplication",
-                    "@id": BASE + "#software",
-                    "name": "Turbo Picard",
-                    "alternateName": "turbo-picard",
-                    "applicationCategory": "DeveloperApplication",
-                    "applicationSubCategory": "Bioinformatics",
-                    "operatingSystem": "Linux, macOS",
-                    "softwareVersion": version,
-                    "url": BASE,
-                    "downloadUrl": "https://pypi.org/project/turbo-picard/",
-                    "installUrl": BASE + "install/",
-                    "license": "https://spdx.org/licenses/MIT.html",
-                    "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
-                    "author": {
-                        "@type": "Person",
-                        "name": "Donncha O'Toole",
-                        "url": "https://orcid.org/0009-0003-5012-7229",
-                        "sameAs": "https://orcid.org/0009-0003-5012-7229",
-                    },
-                    "sameAs": same_as,
-                    "description": "Picard-compatible Rust implementations of MarkDuplicates, SortSam, SamToFastq and sequencing-QC commands, with fallback to upstream Picard.",
-                },
+                _software_node(version, same_as, full=True),
                 {
                     "@type": "SoftwareSourceCode",
                     "@id": BASE + "#source",
@@ -343,6 +441,18 @@ def render_all(root: Path = ROOT) -> dict[str, bytes]:
                     "license": "https://spdx.org/licenses/MIT.html",
                     "version": version,
                     "description": "Native implementations of selected Picard commands with documented compatibility boundaries.",
+                },
+                {
+                    "@type": "FAQPage",
+                    "@id": BASE + "#faq",
+                    "mainEntity": [
+                        {
+                            "@type": "Question",
+                            "name": question,
+                            "acceptedAnswer": {"@type": "Answer", "text": answer},
+                        }
+                        for question, answer in HOME_FAQS
+                    ],
                 },
             ]
         else:
@@ -358,6 +468,27 @@ def render_all(root: Path = ROOT) -> dict[str, bytes]:
                     ],
                 }
             )
+            if key in ARTICLE_ROUTE_KEYS:
+                article_id = page_url + "#article"
+                webpage["mainEntity"] = {"@id": article_id}
+                graph.append(_software_node(version, same_as, full=False))
+                graph.append(
+                    {
+                        "@type": "TechArticle",
+                        "@id": article_id,
+                        "headline": title,
+                        "description": description,
+                        "url": page_url,
+                        "mainEntityOfPage": page_url,
+                        "dateModified": SITE_LASTMOD,
+                        "inLanguage": "en",
+                        "isPartOf": {"@id": BASE + "#website"},
+                        "about": {"@id": BASE + "#software"},
+                        "image": {"@id": BASE + "#primaryimage"},
+                        "author": author_person,
+                        "publisher": author_person,
+                    }
+                )
         schema_doc: dict[str, Any] = {"@context": "https://schema.org", "@graph": graph}
         body = (root / f"website/pages/{key}.html").read_text()
         body = body.replace(
@@ -399,14 +530,19 @@ def render_all(root: Path = ROOT) -> dict[str, bytes]:
     ET.register_namespace("", "http://www.sitemaps.org/schemas/sitemap/0.9")
     xml = ET.Element("{http://www.sitemaps.org/schemas/sitemap/0.9}urlset")
     paths = [r for r, *_ in PAGES] + [
-        f"{f.stem}.html" for f in sorted((root / "docs").glob("*.rst")) if f.stem != "index"
+        f"{f.stem}.html"
+        for f in sorted((root / "docs").glob("*.rst"))
+        if f.stem != "index" and f.stem not in EXCLUDED_SITEMAP_STEMS
     ]
     for page_path in paths:
         el = ET.SubElement(xml, "url")
         ET.SubElement(el, "loc").text = BASE + page_path
+        ET.SubElement(el, "lastmod").text = SITE_LASTMOD
     ET.indent(xml, space="  ")
     files["sitemap.xml"] = ET.tostring(xml, encoding="utf-8", xml_declaration=True) + b"\n"
-    files["robots.txt"] = ("User-agent: *\nAllow: /\nSitemap: " + BASE + "sitemap.xml\n").encode()
+    files["robots.txt"] = (
+        "User-agent: *\nAllow: /\nDisallow: /en/latest/_sources/\nSitemap: " + BASE + "sitemap.xml\n"
+    ).encode()
     files["llms.txt"] = render_llms_txt(version, matrix)
     return files
 
@@ -445,7 +581,15 @@ def deploy_to_sphinx(app: SphinxApp, exception: BaseException | None) -> None:
     root = Path(app.srcdir).resolve().parent
     if build(root, check=True):
         raise RuntimeError("Marketing output is stale; run tools/build_marketing_site.py")
-    shutil.copytree(root / "docs/site", Path(app.outdir), dirs_exist_ok=True)
+    outdir = Path(app.outdir)
+    shutil.copytree(root / "docs/site", outdir, dirs_exist_ok=True)
+    for html_file in sorted(outdir.glob("*.html")):
+        if html_file.name == "index.html":
+            continue
+        original = html_file.read_text(encoding="utf-8")
+        rewritten = re.sub(r'href="index\.html(#|")', r'href="./\1', original)
+        if rewritten != original:
+            html_file.write_text(rewritten, encoding="utf-8")
 
 
 _DESCRIPTION = (

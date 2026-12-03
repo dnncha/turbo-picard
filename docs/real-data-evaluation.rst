@@ -5,10 +5,14 @@ An evaluation should answer one question: does this version of Turbo Picard
 preserve the outputs your task needs, with useful runtime or resource savings?
 A fast fixture alone does not answer that question.
 
-This page describes the **repository evaluator included with release 0.1.16**.
-It is a Python script in the source checkout, not a separate PyPI CLI command.
-It can evaluate an explicitly selected installed binary. The strict native-only
-environment policy also disables legacy fallback paths for older candidates.
+This page describes the repository evaluator ``tools/compare_real_data.py``
+alongside the built-in ``turbo-picard verify`` CLI command (see also the
+`browser-local comparison script builder <https://turbo-picard.readthedocs.io/en/latest/evaluate/>`_).
+``tools/compare_real_data.py`` is a Python script in the source checkout, not a
+separate PyPI command; ``turbo-picard verify`` exposes isolated side-by-side
+parity checks directly from the installed binary. Both enforce
+``TURBO_PICARD_REQUIRE_NATIVE=1`` so a native candidate cannot silently fall back
+to Java.
 
 Run a local comparison
 ----------------------

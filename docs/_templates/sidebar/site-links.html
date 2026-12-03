@@ -1,0 +1,16 @@
+{% set root_prefix = pathto('index') | replace('index.html', '') %}
+<div class="sidebar-tree">
+  <p class="caption" role="heading"><span class="caption-text">Overview &amp; Solutions</span></p>
+  <ul>
+    <li class="toctree-l1"><a class="reference internal" href="{{ root_prefix or './' }}">Home</a></li>
+    <li class="toctree-l1"><a class="reference internal" href="{{ root_prefix }}commands/">Command Support (128 Tools)</a></li>
+    <li class="toctree-l1"><a class="reference internal" href="{{ root_prefix }}solutions/markduplicates-memory/">MarkDuplicates Speed &amp; Memory</a></li>
+    <li class="toctree-l1"><a class="reference internal" href="{{ root_prefix }}solutions/sequencing-qc/">Sequencing QC (WGS &amp; Multi-Metric)</a></li>
+    <li class="toctree-l1"><a class="reference internal" href="{{ root_prefix }}solutions/bam-sorting/">BAM Sorting &amp; Merging</a></li>
+    <li class="toctree-l1"><a class="reference internal" href="{{ root_prefix }}solutions/bam-to-fastq/">BAM to FASTQ Export</a></li>
+    <li class="toctree-l1"><a class="reference internal" href="{{ root_prefix }}compare/">Compare Alternatives</a></li>
+    <li class="toctree-l1"><a class="reference internal" href="{{ root_prefix }}evidence/">30x WGS Benchmarks &amp; Evidence</a></li>
+    <li class="toctree-l1"><a class="reference internal" href="{{ root_prefix }}install/">Install</a></li>
+    <li class="toctree-l1"><a class="reference internal" href="{{ root_prefix }}evaluate/">Build Comparison Script</a></li>
+  </ul>
+</div>

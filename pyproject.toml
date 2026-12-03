@@ -19,6 +19,17 @@ keywords = [
   "CRAM",
   "VCF",
   "Rust",
+  "MarkDuplicates",
+  "SortSam",
+  "SamToFastq",
+  "CollectWgsMetrics",
+  "CollectMultipleMetrics",
+  "GATK",
+  "Nextflow",
+  "Snakemake",
+  "WDL",
+  "sequencing-qc",
+  "duplicate-marking",
 ]
 classifiers = [
   "Development Status :: 4 - Beta",
