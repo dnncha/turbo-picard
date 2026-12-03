@@ -83,6 +83,13 @@ The minimum standard is simple:
 For a fuller comparison bundle, use ``tools/audit_real_data.py`` or
 ``tools/compare_real_data.py``.
 
+Share redacted matches, mismatches, unsupported options, or workflow blockers
+through the `trial report issue form
+<https://github.com/dnncha/turbo-picard/issues/new?template=trial-report.yml>`__
+(or comment on the `public trial report thread
+<https://github.com/dnncha/turbo-picard/issues/4>`__). Keep private inputs
+local.
+
 What this is not
 ----------------
 

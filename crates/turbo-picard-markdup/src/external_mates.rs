@@ -12,7 +12,7 @@ use crate::duplicate_candidate_is_pair;
 use crate::fragment_taint::bloom_positions;
 use crate::{
     ExternalPlanError, ExternalSorter, FragmentStage, HashMap, LibraryId, MarkDuplicatesConfig,
-    ReadGroupRegistry, ReadNameLocationParser, compact_qname_hash,
+    ReadGroupRegistry, ReadNameLocationParser,
 };
 use rust_htslib::bam;
 
@@ -303,13 +303,11 @@ pub(super) fn push_compact_pair(
         return Err(ExternalPlanError::MatesNotComplementary);
     }
     let first_is_left = compact_pair_key_into(key_buf, first, second, barcodes_enabled);
-    let qname_hash = compact_qname_hash(qname);
     let optical_coords = read_name_parser.coordinates_i16(qname);
     append_compact_pair(
         payload_buf,
         first,
         second,
-        qname_hash,
         optical_coords,
         first_is_left,
         barcodes_enabled,

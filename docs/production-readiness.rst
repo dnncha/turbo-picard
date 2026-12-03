@@ -101,3 +101,10 @@ reports, and route the step to upstream Picard through
 TURBO_PICARD_FALLBACK_COMMAND. Never silently accept a different
 duplicate flag, metric, FASTQ pairing, index, exit status or validation
 result.
+
+Share redacted trial outcomes, mismatches, unsupported options, or workflow
+blockers via the `trial report issue form
+<https://github.com/dnncha/turbo-picard/issues/new?template=trial-report.yml>`__
+(or comment on the `public trial report thread
+<https://github.com/dnncha/turbo-picard/issues/4>`__), keeping private inputs
+and raw audit directories off public issues.

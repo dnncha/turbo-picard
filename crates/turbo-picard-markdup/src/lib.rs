@@ -221,6 +221,10 @@ impl ReadGroupRegistry {
         id
     }
 
+    pub(crate) fn lookup(&self, bytes: &[u8]) -> Option<u32> {
+        self.by_bytes.get(bytes).copied()
+    }
+
     pub(crate) fn get(&self, id: u32) -> Option<&[u8]> {
         id.checked_sub(1)
             .and_then(|index| self.values.get(index as usize))
@@ -590,13 +594,14 @@ fn write_query_grouped_plan_records(
     reader: &mut bam::Reader,
     decisions: &mut DecisionStoreReplay<'_>,
     ordinal: &mut u64,
+    rg_registry: &ReadGroupRegistry,
     config: &MarkDuplicatesConfig,
     program_groups: &ProgramGroups,
     writer: &mut bam::Writer,
 ) -> Result<(), MarkDuplicatesError> {
     let mut active_qname = Vec::<u8>::new();
     let mut has_active = false;
-    let mut active_decision = QueryGroupedDecision::default();
+    let mut active_rg_decisions = Vec::<(u32, QueryGroupedDecision)>::new();
     let mut record = bam::Record::new();
 
     while let Some(result) = reader.read(&mut record) {
@@ -605,8 +610,18 @@ fn write_query_grouped_plan_records(
             active_qname.clear();
             active_qname.extend_from_slice(record.qname());
             has_active = true;
-            active_decision = decisions.decision_for_template_ordinal(*ordinal)?;
+            active_rg_decisions.clear();
         }
+        let rg_id = record_rg_id(&record, rg_registry);
+        let active_decision = if let Some(&(_, decision)) =
+            active_rg_decisions.iter().find(|&&(id, _)| id == rg_id)
+        {
+            decision
+        } else {
+            let decision = decisions.decision_for_template_ordinal(*ordinal)?;
+            active_rg_decisions.push((rg_id, decision));
+            decision
+        };
         apply_query_grouped_decision(&mut record, active_decision, config, program_groups, writer)?;
         *ordinal = (*ordinal)
             .checked_add(1)
@@ -717,7 +732,7 @@ fn run_external_query_grouped_plan(
     let mut program_groups_seen = ProgramGroupsSeen::default();
     let mut current_qname = Vec::<u8>::new();
     let mut has_template = false;
-    let mut template_first_ordinal = 0_u64;
+    let mut template_rg_ordinals = Vec::<(u32, u64)>::new();
     let mut pending_mates = Vec::<external_mates::PendingMate>::new();
     let mut pair_key_buf = Vec::with_capacity(64);
     let mut pair_payload_buf = Vec::with_capacity(128);
@@ -749,11 +764,19 @@ fn run_external_query_grouped_plan(
             current_qname.clear();
             current_qname.extend_from_slice(record.qname());
             has_template = true;
-            template_first_ordinal = ordinal;
+            template_rg_ordinals.clear();
         }
 
         let (rg_id, library_id) =
             record_rg_and_library(&record, &input_library_lookup, &mut rg_registry);
+        let template_first_ordinal = if let Some(&(_, first_ordinal)) =
+            template_rg_ordinals.iter().find(|&&(id, _)| id == rg_id)
+        {
+            first_ordinal
+        } else {
+            template_rg_ordinals.push((rg_id, ordinal));
+            ordinal
+        };
 
         if flag & UNMAPPED_FLAG != 0 {
             summary.unmapped_records += 1;
@@ -879,6 +902,7 @@ fn run_external_query_grouped_plan(
                 &mut replay_reader,
                 &mut replay,
                 &mut replay_ordinal,
+                &rg_registry,
                 config,
                 &program_groups,
                 &mut writer,
@@ -897,6 +921,7 @@ fn run_external_query_grouped_plan(
                 &mut replay_reader,
                 &mut replay,
                 &mut replay_ordinal,
+                &rg_registry,
                 config,
                 &program_groups,
                 &mut writer,
@@ -1516,43 +1541,6 @@ impl DecisionStore {
     }
 }
 
-#[inline]
-fn wy_mix(lhs: u64, rhs: u64) -> u64 {
-    let bytes = u128::from(lhs).wrapping_mul(u128::from(rhs)).to_le_bytes();
-    let low = u64::from_le_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-    ]);
-    let high = u64::from_le_bytes([
-        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
-    ]);
-    low ^ high
-}
-
-pub(crate) fn compact_qname_hash(qname: &[u8]) -> u64 {
-    const SECRET0: u64 = 0xa076_1d64_78bd_642f;
-    const SECRET1: u64 = 0xe703_7ed1_a0b4_28db;
-    const SECRET2: u64 = 0x8ebc_6af0_9c88_c6e3;
-    const SECRET3: u64 = 0x5899_65cc_7537_4cc3;
-
-    let mut seed = wy_mix(
-        SECRET0 ^ u64::try_from(qname.len()).unwrap_or(u64::MAX),
-        SECRET1,
-    );
-    let (chunks, rem) = qname.as_chunks::<8>();
-    for &chunk in chunks {
-        let word = u64::from_le_bytes(chunk);
-        seed = wy_mix(word ^ SECRET1, seed ^ SECRET2);
-    }
-    let mut tail = 0_u64;
-    for (shift, &byte) in rem.iter().enumerate() {
-        tail |= u64::from(byte) << (shift * 8);
-    }
-    wy_mix(
-        tail ^ SECRET3,
-        seed ^ u64::try_from(qname.len()).unwrap_or(u64::MAX),
-    )
-}
-
 struct CompactPairEntry {
     first_ordinal: u64,
     second_ordinal: u64,
@@ -1561,22 +1549,7 @@ struct CompactPairEntry {
     library_id: LibraryId,
     rg_id: u32,
     combined_score: u64,
-    qname_hash: u64,
     optical_coords: Option<(i16, i16, i16)>,
-}
-
-struct CompactTemplateStats {
-    total_score: u64,
-    min_ordinal: u64,
-    orientation: Option<OpticalOrientation>,
-    optical_coords: Option<(i16, i16, i16)>,
-}
-
-fn compact_optical_name(rg_id: u32, qname_hash: u64) -> Vec<u8> {
-    let mut key = Vec::with_capacity(12);
-    key.extend_from_slice(&rg_id.to_le_bytes());
-    key.extend_from_slice(&qname_hash.to_le_bytes());
-    key
 }
 
 fn tie_break_coords(coords: Option<(i16, i16, i16)>) -> (i64, i64, i64) {
@@ -1613,14 +1586,13 @@ fn push_compact_pair_fragments(
         )
     };
     let read_group = rg_registry.get(header.rg_id);
-    let qname_token = header.qname_hash.to_le_bytes();
     stage.push_paired_if_tainted(
         header.first_ordinal,
         header.library_id,
         header.first_flags,
         first_ref,
         first_pos,
-        &qname_token,
+        &[],
         read_group,
         &first_bc,
     )?;
@@ -1630,7 +1602,7 @@ fn push_compact_pair_fragments(
         header.second_flags,
         second_ref,
         second_pos,
-        &qname_token,
+        &[],
         read_group,
         &second_bc,
     )?;
@@ -1652,7 +1624,6 @@ fn decode_compact_pair_into(
         library_id: header.library_id,
         rg_id: header.rg_id,
         combined_score: header.combined_score,
-        qname_hash: header.qname_hash,
         optical_coords: header.optical_coords,
     });
     Ok(())
@@ -1780,23 +1751,9 @@ fn process_compact_pair_group(
     if entries.is_empty() {
         return Ok(());
     }
-    let mut templates = HashMap::<(u32, u64), CompactTemplateStats>::default();
-    for entry in entries {
-        let min_ordinal = entry.first_ordinal.min(entry.second_ordinal);
-        let slot = templates
-            .entry((entry.rg_id, entry.qname_hash))
-            .or_insert_with(|| CompactTemplateStats {
-                total_score: 0,
-                min_ordinal,
-                orientation: optical_orientation(entry.first_flags),
-                optical_coords: entry.optical_coords,
-            });
-        slot.total_score = slot.total_score.saturating_add(entry.combined_score);
-        slot.min_ordinal = slot.min_ordinal.min(min_ordinal);
-    }
-    let set_size = u64::try_from(templates.len()).unwrap_or(u64::MAX);
+    let set_size = u64::try_from(entries.len()).unwrap_or(u64::MAX);
     let library_id = entries[0].library_id;
-    if templates.len() < 2 {
+    if entries.len() < 2 {
         add_duplicate_set(summary, set_size, Some(set_size));
         add_duplicate_set(
             library_registry.summary_mut(library_id),
@@ -1806,36 +1763,39 @@ fn process_compact_pair_group(
         return Ok(());
     }
 
-    let Some((&(rep_rg_id, rep_qname_hash), rep_stats)) = templates.iter().max_by(|left, right| {
-        let left_loc = tie_break_coords(left.1.optical_coords);
-        let right_loc = tie_break_coords(right.1.optical_coords);
-        left.1
-            .total_score
-            .cmp(&right.1.total_score)
+    let Some((rep_idx, rep_entry)) = entries.iter().enumerate().max_by(|(_, left), (_, right)| {
+        let left_loc = tie_break_coords(left.optical_coords);
+        let right_loc = tie_break_coords(right.optical_coords);
+        let left_min_ord = left.first_ordinal.min(left.second_ordinal);
+        let right_min_ord = right.first_ordinal.min(right.second_ordinal);
+        left.combined_score
+            .cmp(&right.combined_score)
             .then_with(|| right_loc.cmp(&left_loc))
-            .then_with(|| right.1.min_ordinal.cmp(&left.1.min_ordinal))
+            .then_with(|| right_min_ord.cmp(&left_min_ord))
     }) else {
         return Ok(());
     };
-    let rep_min_ordinal = rep_stats.min_ordinal;
+    let rep_min_ordinal = rep_entry.first_ordinal.min(rep_entry.second_ordinal);
 
     let optical_keys = if matches!(
         processing_config.read_name_parser,
         ReadNameLocationParser::Disabled
-    ) || templates.len() > DEFAULT_MAX_OPTICAL_DUPLICATE_SET_SIZE
+    ) || entries.len() > DEFAULT_MAX_OPTICAL_DUPLICATE_SET_SIZE
     {
         HashSet::default()
     } else {
-        let mut reads = templates
+        let mut reads = entries
             .iter()
-            .map(|(&(rg_id, qname_hash), stats)| {
+            .enumerate()
+            .map(|(idx, entry)| {
+                let min_ordinal = entry.first_ordinal.min(entry.second_ordinal);
                 (
-                    stats.min_ordinal,
+                    (min_ordinal, idx),
                     OpticalRead {
-                        name: compact_optical_name(rg_id, qname_hash),
-                        orientation: stats.orientation,
-                        location: stats.optical_coords.map(|(tile, x, y)| ReadLocation {
-                            read_group: rg_registry.get(rg_id).map(<[u8]>::to_vec),
+                        name: idx.to_le_bytes().to_vec(),
+                        orientation: optical_orientation(entry.first_flags),
+                        location: entry.optical_coords.map(|(tile, x, y)| ReadLocation {
+                            read_group: rg_registry.get(entry.rg_id).map(<[u8]>::to_vec),
                             tile: i64::from(tile),
                             x: i64::from(x),
                             y: i64::from(y),
@@ -1844,9 +1804,9 @@ fn process_compact_pair_group(
                 )
             })
             .collect::<Vec<_>>();
-        reads.sort_by_key(|(min_ordinal, _)| *min_ordinal);
+        reads.sort_by_key(|(order, _)| *order);
         let optical_reads: Vec<OpticalRead> = reads.into_iter().map(|(_, read)| read).collect();
-        let rep_optical_name = compact_optical_name(rep_rg_id, rep_qname_hash);
+        let rep_optical_name = rep_idx.to_le_bytes();
         find_optical_duplicate_names(
             &optical_reads,
             &rep_optical_name,
@@ -1887,20 +1847,14 @@ fn process_compact_pair_group(
             )
         });
 
-    let mut scratch_key = Vec::with_capacity(12);
-    for entry in entries {
-        let is_representative = entry.rg_id == rep_rg_id && entry.qname_hash == rep_qname_hash;
+    for (idx, entry) in entries.iter().enumerate() {
+        let is_representative = idx == rep_idx;
         if is_representative && duplicate_set_tags.is_none() {
             continue;
         }
-        let is_optical = if !is_representative && !optical_keys.is_empty() {
-            scratch_key.clear();
-            scratch_key.extend_from_slice(&entry.rg_id.to_le_bytes());
-            scratch_key.extend_from_slice(&entry.qname_hash.to_le_bytes());
-            optical_keys.contains(scratch_key.as_slice())
-        } else {
-            false
-        };
+        let is_optical = !is_representative
+            && !optical_keys.is_empty()
+            && optical_keys.contains(idx.to_le_bytes().as_slice());
         decisions.record_decision(
             &DecisionTarget {
                 ordinal: entry.first_ordinal,
@@ -2110,7 +2064,13 @@ fn process_external_duplicate_group_with_store(
         entry.1 = entry.1.min(member.ordinal);
     }
     if !paired_groups {
-        if names.len() < 2 {
+        let has_pair = group
+            .iter()
+            .any(|member| duplicate_candidate_is_pair(member.flags));
+        let has_unpaired = group
+            .iter()
+            .any(|member| !duplicate_candidate_is_pair(member.flags));
+        if names.len() < 2 && !(has_pair && has_unpaired) {
             return Ok(());
         }
         return process_external_fragment_group(
@@ -4776,6 +4736,14 @@ fn read_group_id(line: &str) -> Option<Vec<u8>> {
         .map(|id| id.as_bytes().to_vec())
 }
 
+fn record_rg_id(record: &bam::Record, rg_registry: &ReadGroupRegistry) -> u32 {
+    match record.aux(b"RG") {
+        Ok(Aux::String(read_group)) => rg_registry.lookup(read_group.as_bytes()).unwrap_or(0),
+        Ok(Aux::Char(read_group)) => rg_registry.lookup(&[read_group]).unwrap_or(0),
+        _ => 0,
+    }
+}
+
 fn record_rg_and_library(
     record: &bam::Record,
     lookup: &LibraryLookup,
@@ -6014,18 +5982,148 @@ mod optical_hot_path_tests {
     }
 
     #[test]
-    fn compact_qname_hash_distinguishes_close_illumina_names() {
-        let mut seen = HashSet::default();
-        for i in 0..10_000_u32 {
-            let name = format!(
-                "LH00123:45:223344556:1:1101:{}:{}",
-                1000 + (i / 100),
-                2000 + (i % 100)
-            );
-            assert!(seen.insert(compact_qname_hash(name.as_bytes())));
+    fn compact_pair_entries_do_not_coalesce_identical_coords_or_hashes() {
+        let config = MarkDuplicatesConfig {
+            input: String::new(),
+            inputs: Vec::new(),
+            output: String::new(),
+            metrics_file: String::new(),
+            remove_duplicates: false,
+            remove_sequencing_duplicates: false,
+            assume_sorted: true,
+            assume_sort_order: None,
+            validation_stringency: None,
+            quiet: true,
+            create_index: false,
+            create_md5_file: false,
+            add_pg_tag_to_reads: false,
+            tag_duplicate_set_members: true,
+            duplicate_scoring_strategy: None,
+            read_name_regex: None,
+            tagging_policy: Some("All".to_string()),
+            barcode_tag: None,
+            read_one_barcode_tag: None,
+            read_two_barcode_tag: None,
+            clear_dt: true,
+            optical_duplicate_pixel_distance: Some(100),
+            compression_level: None,
+            reference_sequence: None,
+            tmp_dir: None,
+        };
+        let parser = ReadNameLocationParser::from_config(&config).unwrap();
+        let processing = ExternalDuplicateProcessingConfig {
+            config: &config,
+            read_name_parser: &parser,
+            track_duplicate_set_histogram: true,
+        };
+        let mut libraries = LibraryRegistry::new();
+        let lib_id = libraries.intern("lib").unwrap();
+        let mut rg_registry = ReadGroupRegistry::default();
+        let rg_id = rg_registry.intern(b"rg1");
+        let tmp = tempdir().unwrap();
+        let mut summary = libraries.summary(lib_id).clone();
+        let mut decisions = DecisionStore::new(4, &config, tmp.path()).unwrap();
+
+        // Two distinct templates in the same RG with identical optical coords (tile/x/y)
+        // and scores must stay a 2-template duplicate set (never coalesced by hash).
+        let entries = [
+            CompactPairEntry {
+                first_ordinal: 0,
+                second_ordinal: 1,
+                first_flags: 99,
+                second_flags: 147,
+                library_id: lib_id,
+                rg_id,
+                combined_score: 500,
+                optical_coords: Some((1101, 100, 100)),
+            },
+            CompactPairEntry {
+                first_ordinal: 2,
+                second_ordinal: 3,
+                first_flags: 99,
+                second_flags: 147,
+                library_id: lib_id,
+                rg_id,
+                combined_score: 500,
+                optical_coords: Some((1101, 100, 100)),
+            },
+        ];
+        process_compact_pair_group(
+            &entries,
+            &mut decisions,
+            &mut summary,
+            &mut libraries,
+            &processing,
+            &rg_registry,
+        )
+        .unwrap();
+        assert_eq!(summary.duplicate_pair_records, 2);
+        assert_eq!(summary.read_pair_optical_duplicates, 1);
+
+        let decision_path = tmp.path().join("no-coalesce.bin");
+        let DecisionStore::External(dec_sorter) = decisions else {
+            panic!("expected external decision store");
+        };
+        write_external_duplicate_ordinals(*dec_sorter, &decision_path).unwrap();
+        let mut reader = File::open(&decision_path).unwrap();
+        let mut rows = Vec::new();
+        while let Some(item) = read_external_duplicate_decision(&mut reader).unwrap() {
+            rows.push(item);
         }
-        assert_ne!(compact_qname_hash(b""), compact_qname_hash(b"\0"));
-        assert_ne!(compact_qname_hash(b"a"), compact_qname_hash(b"b"));
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].1.flags & EXTERNAL_DECISION_DUPLICATE, 0);
+        assert_eq!(rows[0].1.duplicate_set_size, Some(2));
+        assert_eq!(rows[0].1.duplicate_set_index, Some(0));
+        assert_ne!(rows[2].1.flags & EXTERNAL_DECISION_DUPLICATE, 0);
+        assert_ne!(rows[2].1.flags & EXTERNAL_DECISION_OPTICAL, 0);
+        assert_eq!(rows[2].1.duplicate_set_size, Some(2));
+        assert_eq!(rows[2].1.duplicate_set_index, Some(0));
+
+        // Paired record with empty QNAME token still dominates a fragment with empty QNAME in same RG.
+        let mut frag_decisions = DecisionStore::new(2, &config, tmp.path()).unwrap();
+        let mut frag_summary = libraries.summary(lib_id).clone();
+        let paired_member = ExternalPlanRecord {
+            ordinal: 0,
+            library_id: lib_id,
+            read_group: Some(b"rg1".to_vec()),
+            template_key: bounded_plan::template_key(Some(b"rg1"), b""),
+            flags: 99,
+            reference_id: 0,
+            position: 100,
+            mate_reference_id: 0,
+            mate_position: 200,
+            template_length: 120,
+            unclipped_position: 100,
+            quality_score: 0,
+            qname: Vec::new(),
+            barcode: ExternalBarcodeValues::empty(),
+        };
+        let frag_member = ExternalPlanRecord {
+            ordinal: 1,
+            library_id: lib_id,
+            read_group: Some(b"rg1".to_vec()),
+            template_key: bounded_plan::template_key(Some(b"rg1"), b""),
+            flags: 0,
+            reference_id: 0,
+            position: 100,
+            mate_reference_id: -1,
+            mate_position: -1,
+            template_length: 0,
+            unclipped_position: 100,
+            quality_score: 50,
+            qname: Vec::new(),
+            barcode: ExternalBarcodeValues::empty(),
+        };
+        process_external_duplicate_group_with_store(
+            &[paired_member, frag_member],
+            &mut frag_decisions,
+            &mut frag_summary,
+            &mut libraries,
+            false,
+            &processing,
+        )
+        .unwrap();
+        assert_eq!(frag_summary.unpaired_duplicate_records, 1);
     }
 
     #[test]
@@ -6077,7 +6175,6 @@ mod optical_hot_path_tests {
                 &mut payload,
                 &first,
                 &second,
-                compact_qname_hash(qname.as_bytes()),
                 parser.coordinates_i16(qname.as_bytes()),
                 first_is_left,
                 false,
@@ -6181,7 +6278,6 @@ mod optical_hot_path_tests {
                 &mut payload,
                 &first,
                 &second,
-                compact_qname_hash(qname),
                 parser.coordinates_i16(qname),
                 first_is_left,
                 false,

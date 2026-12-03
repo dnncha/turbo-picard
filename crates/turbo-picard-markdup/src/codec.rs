@@ -11,7 +11,7 @@ pub(crate) const EXTERNAL_DECISION_DUPLICATE: u8 = 0x02;
 pub(crate) const EXTERNAL_DECISION_SET_MEMBERS: u8 = 0x04;
 pub(crate) const EXTERNAL_DECISION_PAYLOAD_BYTES: usize = 1 + (2 * size_of::<i32>());
 const EXTERNAL_DECISION_ABSENT_TAG: i32 = i32::MIN;
-pub(crate) const COMPACT_PAIR_HEADER_LEN: usize = 17;
+pub(crate) const COMPACT_PAIR_HEADER_LEN: usize = 9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ExternalDecision {
@@ -105,7 +105,6 @@ pub(crate) struct CompactPairHeader<'a> {
     pub(crate) rg_id: u32,
     pub(crate) combined_score: u64,
     pub(crate) first_is_left: bool,
-    pub(crate) qname_hash: u64,
     pub(crate) optical_coords: Option<(i16, i16, i16)>,
     pub(crate) barcodes_tail: &'a [u8],
 }
@@ -529,7 +528,6 @@ pub(crate) fn append_compact_pair(
     payload: &mut Vec<u8>,
     first: &PendingMate,
     second: &PendingMate,
-    qname_hash: u64,
     optical_coords: Option<(i16, i16, i16)>,
     first_is_left: bool,
     barcodes_enabled: bool,
@@ -547,7 +545,6 @@ pub(crate) fn append_compact_pair(
         payload,
         first.quality_score.saturating_add(second.quality_score),
     );
-    payload.extend_from_slice(&qname_hash.to_le_bytes());
     if let Some((tile, x, y)) = optical_coords {
         payload.extend_from_slice(&tile.to_le_bytes());
         payload.extend_from_slice(&x.to_le_bytes());
@@ -586,7 +583,6 @@ pub(crate) fn decode_compact_pair_header<'a>(
     let rg_id = u32::try_from(read_external_varint(payload, &mut offset)?)
         .map_err(|_| ExternalPlanError::ReadGroupKeyTooLarge)?;
     let combined_score = read_external_varint(payload, &mut offset)?;
-    let qname_hash = read_external_u64(payload, &mut offset)?;
     let optical_coords = if has_optical_coords {
         let tile = read_external_i16(payload, &mut offset)?;
         let x = read_external_i16(payload, &mut offset)?;
@@ -608,7 +604,6 @@ pub(crate) fn decode_compact_pair_header<'a>(
         rg_id,
         combined_score,
         first_is_left,
-        qname_hash,
         optical_coords,
         barcodes_tail,
     })
@@ -941,7 +936,6 @@ mod tests {
                     &mut payload,
                     &first,
                     &second,
-                    0xdead_beef_cafe_babe,
                     coords,
                     first_is_left,
                     barcodes,
@@ -955,7 +949,6 @@ mod tests {
                 assert_eq!(header.rg_id, 2);
                 assert_eq!(header.combined_score, 2400);
                 assert_eq!(header.first_is_left, first_is_left);
-                assert_eq!(header.qname_hash, 0xdead_beef_cafe_babe);
                 assert_eq!(header.optical_coords, coords);
             }
         }

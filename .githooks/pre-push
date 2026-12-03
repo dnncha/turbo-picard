@@ -7,6 +7,7 @@ fi
 
 root=$(git rev-parse --show-toplevel)
 cd "$root"
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 
 pick_python() {
   for candidate in "$root/.venv/bin/python" python3.13 python3.12 python3.11 python3; do
@@ -20,48 +21,142 @@ pick_python() {
   return 1
 }
 
-base=$(git merge-base origin/main HEAD 2>/dev/null || true)
-if [ -n "$base" ]; then
-  changed=$(git diff --name-only "$base" HEAD)
-else
-  changed=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || true)
-fi
+py_cmd=""
+uv_fallback=0
 
-check_site=0
-check_card=0
+ensure_python() {
+  if [ -n "$py_cmd" ] || [ "$uv_fallback" = "1" ]; then
+    return 0
+  fi
+  if py_cmd=$(pick_python); then
+    return 0
+  elif command -v uv >/dev/null 2>&1; then
+    uv_fallback=1
+    return 0
+  else
+    echo "pre-push: need Python 3.11+ with PyYAML or uv to verify generated site artifacts" >&2
+    return 1
+  fi
+}
 
-while IFS= read -r file; do
-  case "$file" in
-    website/*|tools/build_marketing_site.py|Cargo.toml|README.md|docs/*|benchmarks/*|paper/*|CHANGELOG.md)
-      check_site=1
-      ;;
-  esac
-  case "$file" in
-    tools/render_competitor_card.py|benchmarks/*)
-      check_card=1
-      ;;
-  esac
-done <<EOF
+run_py() {
+  if [ "$uv_fallback" = "1" ]; then
+    uv run --no-project --with PyYAML python "$@"
+  else
+    "$py_cmd" "$@"
+  fi
+}
+
+active_worktree=""
+cleanup_worktree() {
+  if [ -n "$active_worktree" ]; then
+    git -C "$root" worktree remove --force "$active_worktree" >/dev/null 2>&1 || true
+    rm -rf "$active_worktree"
+    active_worktree=""
+  fi
+}
+trap cleanup_worktree EXIT INT TERM
+
+check_changed_files() {
+  local oid="$1"
+  local changed="$2"
+  local check_site=0
+  local check_card=0
+  local file=""
+
+  while IFS= read -r file; do
+    [ -z "$file" ] && continue
+    case "$file" in
+      website/*|tools/build_marketing_site.py|Cargo.toml|README.md|docs/*|benchmarks/*|paper/*|CHANGELOG.md)
+        check_site=1
+        ;;
+    esac
+    case "$file" in
+      tools/render_competitor_card.py|benchmarks/*|docs/site/assets/competitor-card*|docs/site/assets/benchmark-data.json)
+        check_card=1
+        ;;
+    esac
+  done <<EOF
 $changed
 EOF
 
-if [ "$check_site" = "0" ] && [ "$check_card" = "0" ]; then
-  exit 0
+  if [ "$check_site" = "0" ] && [ "$check_card" = "0" ]; then
+    return 0
+  fi
+
+  ensure_python
+
+  local target_dir="$root"
+  if [ -n "$oid" ] && [ "$oid" != "$(git rev-parse HEAD)" ]; then
+    active_worktree=$(mktemp -d)
+    git worktree add --quiet --detach "$active_worktree" "$oid"
+    target_dir="$active_worktree"
+  fi
+
+  local status=0
+  if [ "$check_site" = "1" ] && [ -f "$target_dir/tools/build_marketing_site.py" ]; then
+    (cd "$target_dir" && run_py tools/build_marketing_site.py --check </dev/null) || status=$?
+  fi
+  if [ "$status" = "0" ] && [ "$check_card" = "1" ] && [ -f "$target_dir/tools/render_competitor_card.py" ]; then
+    (cd "$target_dir" && run_py tools/render_competitor_card.py --check </dev/null) || status=$?
+  fi
+
+  cleanup_worktree
+  return "$status"
+}
+
+diff_for_ref() {
+  local local_oid="$1"
+  local remote_oid="$2"
+  local base=""
+
+  case "$remote_oid" in
+    *[1-9a-fA-F]*)
+      if git cat-file -e "${remote_oid}^{commit}" 2>/dev/null; then
+        git diff --name-only "$remote_oid" "$local_oid"
+        return 0
+      fi
+      ;;
+  esac
+
+  base=$(git merge-base origin/main "$local_oid" 2>/dev/null || true)
+  if [ -n "$base" ]; then
+    git diff --name-only "$base" "$local_oid"
+    return 0
+  fi
+
+  local unpushed=""
+  unpushed=$(git log --format= --name-only "$local_oid" --not --remotes 2>/dev/null || true)
+  if [ -n "$unpushed" ]; then
+    printf '%s\n' "$unpushed"
+  else
+    git diff-tree --no-commit-id --name-only -r --root "$local_oid"
+  fi
+}
+
+saw_stdin=0
+if [ ! -t 0 ]; then
+  while read -r _local_ref local_oid _remote_ref remote_oid; do
+    [ -z "${local_oid:-}" ] && continue
+    saw_stdin=1
+    case "$local_oid" in
+      *[1-9a-fA-F]*)
+        ;;
+      *)
+        continue
+        ;;
+    esac
+    changed=$(diff_for_ref "$local_oid" "${remote_oid:-}")
+    check_changed_files "$local_oid" "$changed"
+  done
 fi
 
-if py=$(pick_python); then
-  run_py() { "$py" "$@"; }
-elif command -v uv >/dev/null 2>&1; then
-  run_py() { uv run --no-project --with PyYAML python "$@"; }
-else
-  echo "pre-push: need Python 3.11+ with PyYAML or uv to verify generated site artifacts" >&2
-  exit 1
-fi
-
-if [ "$check_site" = "1" ]; then
-  run_py tools/build_marketing_site.py --check
-fi
-
-if [ "$check_card" = "1" ] && [ -f "tools/render_competitor_card.py" ]; then
-  run_py tools/render_competitor_card.py --check
+if [ "$saw_stdin" = "0" ]; then
+  base=$(git merge-base origin/main HEAD 2>/dev/null || true)
+  if [ -n "$base" ]; then
+    changed=$(git diff --name-only "$base" HEAD)
+  else
+    changed=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || true)
+  fi
+  check_changed_files "" "$changed"
 fi

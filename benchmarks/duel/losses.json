@@ -2,6 +2,45 @@
   "run_id": "20261124T140718Z-56ad2e",
   "losses": [
     {
+      "kind": "refused",
+      "severity": 100.0,
+      "host": "Intel(R) Xeon(R) CPU @ 2.20GHz x8",
+      "task": "markdup-qgroup",
+      "dataset": "15x",
+      "summary": "turbo-picard failed or refused the native path; competitors ran"
+    },
+    {
+      "kind": "speed",
+      "severity": 4.53,
+      "host": "Intel(R) Xeon(R) CPU @ 2.20GHz x8",
+      "task": "multi",
+      "dataset": "15x",
+      "summary": "riker (threads-8) 325.6s beats turbo-picard (default) 1475.1s: 4.53x slower",
+      "diagnosis": "under-parallel: 37% of 8 cores busy; hottest threads turbo-picard 4375s",
+      "hot": [
+        "12.3% <turbo_picard_cli::BaseDistributionByCycleSummary>::observe",
+        "7.6% deflate_decompress_bmi2",
+        "7.3% <turbo_picard_cli::AlignmentSummary>::observe",
+        "6.6% <turbo_picard_cli::QualityScoreDistributionSummary>::observe",
+        "6.2% turbo_picard_cli::alignment_reference_mismatch_bases"
+      ]
+    },
+    {
+      "kind": "memory",
+      "severity": 4.18,
+      "host": "Intel(R) Xeon(R) CPU @ 2.20GHz x8",
+      "task": "multi",
+      "dataset": "30x",
+      "summary": "riker peak 1212 MiB vs turbo-picard 5068 MiB: 4.18x more memory",
+      "hot": [
+        "15.9% <turbo_picard_cli::BaseDistributionByCycleSummary>::observe",
+        "11.4% deflate_decompress_bmi2",
+        "9.9% <turbo_picard_cli::wgs_metrics::WgsState>::accumulate",
+        "9.4% turbo_picard_cli::record_reference_mismatch_bases",
+        "8.3% turbo_picard_cli::gc_bias_error_count"
+      ]
+    },
+    {
       "kind": "memory",
       "severity": 3.973,
       "host": "Intel(R) Xeon(R) CPU @ 2.20GHz x8",
@@ -14,6 +53,22 @@
         "8.3% <turbo_picard_cli::wgs_metrics::WgsState>::accumulate",
         "6.6% std::sys::backtrace::__rust_begin_short_backtrace::<turbo_picard_cli::count_gc_windows_by_contig_in_parallel::{closure#1}::{closure#0}::{closure#0}, core::result::Result<turbo_picard_cli::GcWindowHistogram, core::io::error::Error>>",
         "5.9% turbo_picard_cli::alignment_reference_mismatch_bases"
+      ]
+    },
+    {
+      "kind": "speed",
+      "severity": 2.137,
+      "host": "Intel(R) Xeon(R) CPU @ 2.20GHz x8",
+      "task": "markdup-coord",
+      "dataset": "30x",
+      "summary": "fastdup (threads-8) 1786.7s beats turbo-picard (default) 3817.9s: 2.14x slower",
+      "diagnosis": "under-parallel: 39% of 8 cores busy; hottest threads turbo-picard 11593s",
+      "hot": [
+        "54.5% deflate_compress_lazy",
+        "6.0% deflate_decompress_bmi2",
+        "3.1% bam_aux_next",
+        "2.9% deflate_flush_block",
+        "2.4% 0x0000000000191056"
       ]
     },
     {
@@ -34,6 +89,22 @@
     },
     {
       "kind": "speed",
+      "severity": 1.684,
+      "host": "Intel(R) Xeon(R) CPU @ 2.20GHz x8",
+      "task": "markdup-coord",
+      "dataset": "15x",
+      "summary": "fastdup (threads-8) 707.5s beats turbo-picard (default) 1191.1s: 1.68x slower",
+      "diagnosis": "under-parallel: 47% of 8 cores busy; hottest threads turbo-picard 4434s",
+      "hot": [
+        "60.3% deflate_compress_lazy",
+        "6.8% deflate_decompress_bmi2",
+        "3.3% deflate_flush_block",
+        "3.2% bam_aux_next",
+        "1.3% bam_aux_get"
+      ]
+    },
+    {
+      "kind": "speed",
       "severity": 1.304,
       "host": "Intel(R) Xeon(R) CPU @ 2.20GHz x8",
       "task": "multi",
@@ -46,6 +117,37 @@
         "8.3% <turbo_picard_cli::wgs_metrics::WgsState>::accumulate",
         "6.6% std::sys::backtrace::__rust_begin_short_backtrace::<turbo_picard_cli::count_gc_windows_by_contig_in_parallel::{closure#1}::{closure#0}::{closure#0}, core::result::Result<turbo_picard_cli::GcWindowHistogram, core::io::error::Error>>",
         "5.9% turbo_picard_cli::alignment_reference_mismatch_bases"
+      ]
+    },
+    {
+      "kind": "speed",
+      "severity": 1.185,
+      "host": "Intel(R) Xeon(R) CPU @ 2.20GHz x8",
+      "task": "multi",
+      "dataset": "30x",
+      "summary": "riker (threads-8) 839.6s beats turbo-picard (default) 994.7s: 1.18x slower",
+      "diagnosis": "cpu-saturated: 88% of 8 cores busy; hottest threads turbo-picard 7049s",
+      "hot": [
+        "15.9% <turbo_picard_cli::BaseDistributionByCycleSummary>::observe",
+        "11.4% deflate_decompress_bmi2",
+        "9.9% <turbo_picard_cli::wgs_metrics::WgsState>::accumulate",
+        "9.4% turbo_picard_cli::record_reference_mismatch_bases",
+        "8.3% turbo_picard_cli::gc_bias_error_count"
+      ]
+    },
+    {
+      "kind": "memory",
+      "severity": 1.171,
+      "host": "Intel(R) Xeon(R) CPU @ 2.20GHz x8",
+      "task": "multi",
+      "dataset": "15x",
+      "summary": "riker peak 1209 MiB vs turbo-picard 1416 MiB: 1.17x more memory",
+      "hot": [
+        "12.3% <turbo_picard_cli::BaseDistributionByCycleSummary>::observe",
+        "7.6% deflate_decompress_bmi2",
+        "7.3% <turbo_picard_cli::AlignmentSummary>::observe",
+        "6.6% <turbo_picard_cli::QualityScoreDistributionSummary>::observe",
+        "6.2% turbo_picard_cli::alignment_reference_mismatch_bases"
       ]
     }
   ]
