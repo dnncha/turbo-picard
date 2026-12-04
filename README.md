@@ -8,7 +8,7 @@
 
 <a href="https://turbo-picard.readthedocs.io/en/latest/evidence/"><picture><source media="(max-width: 700px)" srcset="https://raw.githubusercontent.com/dnncha/turbo-picard/main/docs/site/assets/competitor-card-mobile.png"><img src="https://raw.githubusercontent.com/dnncha/turbo-picard/main/docs/site/assets/competitor-card.png" width="100%" alt="Turbo Picard MarkDuplicates and 4x GRCh38 WGS timings and memory against Picard, Riker, FastDup, and samtools." ></picture></a>
 
-[Documentation](https://turbo-picard.readthedocs.io/en/latest/) · [Command coverage](docs/commands.rst) · [Compare alternatives](https://turbo-picard.readthedocs.io/en/latest/compare/) · [Evaluate on your data](docs/real-data-evaluation.rst) · [Bunsen](https://bunsen.science)
+[Documentation](https://turbo-picard.readthedocs.io/en/latest/) · [Command coverage](https://turbo-picard.readthedocs.io/en/latest/commands/) · [Compare alternatives](https://turbo-picard.readthedocs.io/en/latest/compare/) · [Evaluate on your data](https://turbo-picard.readthedocs.io/en/latest/evaluate/) · [Bunsen](https://bunsen.science)
 
 ---
 
@@ -114,7 +114,7 @@ mamba activate turbo-picard
 turbo-picard doctor
 ```
 
-With a `pip` install, set `PICARD_JAR=/path/to/picard.jar` with Java on `PATH`. See [fallback behavior](docs/fallback.rst).
+With a `pip` install, set `PICARD_JAR=/path/to/picard.jar` with Java on `PATH`. See [fallback behavior](https://turbo-picard.readthedocs.io/en/latest/fallback.html).
 
 Installing from PyPI currently gives you both commands:
 
@@ -157,7 +157,7 @@ claude mcp add turbo-picard -- turbo-picard mcp
 - You run `MarkDuplicates`, `SortSam`, `MergeSamFiles`, `SamToFastq`, `FastqToSam`, `FixMateInformation`, `BuildBamIndex`, `CollectWgsMetrics`, `CollectHsMetrics`, `CollectRnaSeqMetrics`, `CollectSamErrorMetrics`, `CollectMultipleMetrics`, or VCF utilities and want lower wall time and memory without rewriting pipeline syntax.
 - You need Picard-style command names, `KEY=VALUE` flags, and Picard-checked outputs (flags, tags, metrics text, histograms, indexes, MD5 sidecars) to stay intact.
 - You want a one-command-at-a-time rollout where unsupported commands or flags cleanly fall back to upstream Picard.
-- You want to compare outputs side by side on your own BAM/CRAM with [`tools/compare_real_data.py`](docs/real-data-evaluation.rst) before changing anything in a shared pipeline.
+- You want to compare outputs side by side on your own BAM/CRAM with [`tools/compare_real_data.py`](https://turbo-picard.readthedocs.io/en/latest/real-data-evaluation.html) before changing anything in a shared pipeline.
 
 ## When To Stay With Picard
 
@@ -169,18 +169,19 @@ claude mcp add turbo-picard -- turbo-picard mcp
 
 The full docs are on Read the Docs: [turbo-picard.readthedocs.io](https://turbo-picard.readthedocs.io/en/latest/).
 
-- **Start here:** [Quickstart](https://turbo-picard.readthedocs.io/en/latest/quickstart.html) · [Command coverage matrix](docs/commands.rst) · [Choose your first command](https://turbo-picard.readthedocs.io/en/latest/first-command.html)
-- **Compare & switch safely:** [Turbo Picard vs Riker](https://turbo-picard.readthedocs.io/en/latest/turbo-picard-vs-riker.html) · [Picard alternatives](https://turbo-picard.readthedocs.io/en/latest/picard-alternatives.html) · [Parity guide](https://turbo-picard.readthedocs.io/en/latest/parity.html) · [Trying it in a pipeline](https://turbo-picard.readthedocs.io/en/latest/adoption.html) · [Evaluation playbook](https://turbo-picard.readthedocs.io/en/latest/evaluation-playbook.html)
-- **Reference & verification:** [Benchmarks](https://turbo-picard.readthedocs.io/en/latest/benchmarks.html) · [Performance architecture](docs/performance.rst) · [Fallback behavior](docs/fallback.rst) · [Packaging](https://turbo-picard.readthedocs.io/en/latest/packaging.html) · [Citation](https://turbo-picard.readthedocs.io/en/latest/citation.html) · [Troubleshooting](https://turbo-picard.readthedocs.io/en/latest/troubleshooting.html)
+- **Start here:** [Quickstart](https://turbo-picard.readthedocs.io/en/latest/quickstart.html) · [Command coverage](https://turbo-picard.readthedocs.io/en/latest/commands/) · [Choose your first command](https://turbo-picard.readthedocs.io/en/latest/first-command.html) · [Install](https://turbo-picard.readthedocs.io/en/latest/install/)
+- **Solution guides:** [MarkDuplicates slow / OOM](https://turbo-picard.readthedocs.io/en/latest/solutions/markduplicates-memory/) · [MarkDuplicates errors](https://turbo-picard.readthedocs.io/en/latest/picard-markduplicates-errors.html) · [Sequencing QC (WGS)](https://turbo-picard.readthedocs.io/en/latest/solutions/sequencing-qc/) · [BAM sorting & merging](https://turbo-picard.readthedocs.io/en/latest/solutions/bam-sorting/) · [BAM to FASTQ](https://turbo-picard.readthedocs.io/en/latest/solutions/bam-to-fastq/)
+- **Compare & switch safely:** [Compare Picard alternatives](https://turbo-picard.readthedocs.io/en/latest/compare/) · [Turbo Picard vs Riker](https://turbo-picard.readthedocs.io/en/latest/turbo-picard-vs-riker.html) · [Parity guide](https://turbo-picard.readthedocs.io/en/latest/parity.html) · [Trying it in a pipeline](https://turbo-picard.readthedocs.io/en/latest/adoption.html) · [Evaluation playbook](https://turbo-picard.readthedocs.io/en/latest/evaluation-playbook.html)
+- **Reference & verification:** [Evidence & 30x WGS benchmarks](https://turbo-picard.readthedocs.io/en/latest/evidence/) · [Benchmarks guide](https://turbo-picard.readthedocs.io/en/latest/benchmarks.html) · [Performance architecture](https://turbo-picard.readthedocs.io/en/latest/performance.html) · [Fallback behavior](https://turbo-picard.readthedocs.io/en/latest/fallback.html) · [Packaging](https://turbo-picard.readthedocs.io/en/latest/packaging.html) · [Citation](https://turbo-picard.readthedocs.io/en/latest/citation.html) · [Troubleshooting](https://turbo-picard.readthedocs.io/en/latest/troubleshooting.html)
 - **Pipeline starters:** WDL, Nextflow, Snakemake, and shell templates live in [`packaging/workflows/`](packaging/workflows/) (minimal trial: [`one-command-trial.md`](packaging/workflows/one-command-trial.md)), plus the nf-core process candidate in [`packaging/nf-core/`](packaging/nf-core/README.md). Migration patterns that preserve surrounding steps include per-read-group `SamToFastq`, sequential-shard `FastqToSam`, and mate-repair boundaries around `FixMateInformation`.
 
-Run your own side-by-side comparison using the repository evaluator (local execution only, separate output directory, retains failed runs for inspection): see the [real-data evaluation guide](docs/real-data-evaluation.rst) or share redacted trial reports via the [trial report issue form](https://github.com/dnncha/turbo-picard/issues/new?template=trial-report.yml) (or [thread #4](https://github.com/dnncha/turbo-picard/issues/4)). See the [workflow validation protocol](docs/production-readiness.rst), [compatibility contract](docs/compatibility-contract.rst), and [production-scale benchmark format](benchmarks/production/README.md).
+Run your own side-by-side comparison using the repository evaluator (local execution only, separate output directory, retains failed runs for inspection): see the [real-data evaluation guide](https://turbo-picard.readthedocs.io/en/latest/real-data-evaluation.html) or share redacted trial reports via the [trial report issue form](https://github.com/dnncha/turbo-picard/issues/new?template=trial-report.yml) (or [thread #4](https://github.com/dnncha/turbo-picard/issues/4)). See the [workflow validation protocol](https://turbo-picard.readthedocs.io/en/latest/production-readiness.html), [compatibility contract](https://turbo-picard.readthedocs.io/en/latest/compatibility-contract.html), and [production-scale benchmark format](benchmarks/production/README.md).
 
 ---
 
 ## Saved 32-Command Small-Fixture Suite & Evidence Gates
 
-Across the 32 parity-checked commands in the saved small-fixture suite (where JVM startup contributes materially and does not by itself predict whole-genome ratios), Turbo Picard records a **22.88x** minimum, **84.52x** geometric mean, **99.51x** median, and **272.12x** maximum speedup against Picard 3.4.0. In the saved `MarkDuplicates` fixture (`reads=50000`), median wall times were **0.075464 seconds** for Turbo Picard vs **2.238986 seconds** for Picard. See the [benchmark guide](docs/benchmarks.rst) and [parity guide](docs/parity.rst). Metrics-text agreement does not establish Picard-equivalent charts; [Bunsen](https://bunsen.science/) publishes broader software investigations and corrections.
+Across the 32 parity-checked commands in the saved small-fixture suite (where JVM startup contributes materially and does not by itself predict whole-genome ratios), Turbo Picard records a **22.88x** minimum, **84.52x** geometric mean, **99.51x** median, and **272.12x** maximum speedup against Picard 3.4.0. In the saved `MarkDuplicates` fixture (`reads=50000`), median wall times were **0.075464 seconds** for Turbo Picard vs **2.238986 seconds** for Picard. See the [benchmark guide](https://turbo-picard.readthedocs.io/en/latest/benchmarks.html) and [parity guide](https://turbo-picard.readthedocs.io/en/latest/parity.html). Metrics-text agreement does not establish Picard-equivalent charts; [Bunsen](https://bunsen.science/) publishes broader software investigations and corrections.
 
 ### Saved benchmark record
 

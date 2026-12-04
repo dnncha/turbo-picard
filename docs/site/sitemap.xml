@@ -2,113 +2,146 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/solutions/markduplicates-memory/</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/solutions/bam-to-fastq/</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/solutions/sequencing-qc/</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/solutions/bam-sorting/</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/commands/</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/evaluate/</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/install/</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/compare/</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/evidence/</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/adoption.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/agentic-coders.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/benchmarks.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/citation.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/commands.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/compatibility-contract.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/development.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/evaluation-playbook.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/fallback.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/faq.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/first-command.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/independent-evaluation.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/is-this-for-you.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/joss-submission.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/packaging.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/parity.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/performance.html</loc>
-  </url>
-  <url>
-    <loc>https://turbo-picard.readthedocs.io/en/latest/picard-alternatives.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/picard-markduplicates-errors.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/picard-markduplicates-slow-memory-alternatives.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/picard-vs-turbo-picard.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/production-readiness.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/quickstart.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/real-data-evaluation.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/troubleshooting.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/turbo-picard-vs-riker.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
   <url>
     <loc>https://turbo-picard.readthedocs.io/en/latest/use-cases.html</loc>
+    <lastmod>2026-12-03</lastmod>
   </url>
 </urlset>

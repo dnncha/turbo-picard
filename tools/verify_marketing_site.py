@@ -36,9 +36,11 @@ class Page(HTMLParser):
         self.in_title = False
         self.meta: dict[str | None, str | None] = {}
         self.robots: list[str] = []
+        self.viewports: list[str] = []
         self.has_keywords_meta = False
         self.canonicals: list[str | None] = []
         self.refs: list[str] = []
+        self.hrefs: list[str] = []
         self.json: list[object] = []
         self.in_json = False
         self.payload = ""
@@ -62,6 +64,8 @@ class Page(HTMLParser):
             meta_name = (a.get("name") or "").lower()
             if meta_name == "robots" and a.get("content"):
                 self.robots.append(str(a["content"]))
+            if meta_name == "viewport":
+                self.viewports.append(str(a.get("content") or ""))
             if meta_name == "keywords":
                 self.has_keywords_meta = True
             self.meta[a.get("name") or a.get("property")] = a.get("content", "")
@@ -69,8 +73,9 @@ class Page(HTMLParser):
             self.canonicals.append(a.get("href"))
         href = a.get("href")
         src = a.get("src")
-        if tag == "a" and href:
+        if tag == "a" and href is not None:
             self.refs.append(href)
+            self.hrefs.append(href)
         if tag in ("script", "img") and src:
             self.refs.append(src)
         if tag == "link" and a.get("rel") in ("stylesheet", "icon") and href is not None:
@@ -106,11 +111,17 @@ def reject_doctype(*_declaration: object) -> None:
     raise ValueError("DTD declarations are not allowed in a sitemap")
 
 
-def sitemap_locations(path: Path) -> set[str]:
-    locations: set[str] = set()
+def sitemap_entries(path: Path) -> list[tuple[str, str | None]]:
+    entries: list[tuple[str, str | None]] = []
     open_elements: list[tuple[str, list[str]]] = []
+    current_loc: str | None = None
+    current_lastmod: str | None = None
 
     def start(name: str, _attributes: dict[str, str]) -> None:
+        nonlocal current_loc, current_lastmod
+        if name.endswith("url"):
+            current_loc = None
+            current_lastmod = None
         open_elements.append((name, []))
 
     def text(data: str) -> None:
@@ -118,9 +129,15 @@ def sitemap_locations(path: Path) -> set[str]:
             open_elements[-1][1].append(data)
 
     def end(_name: str) -> None:
+        nonlocal current_loc, current_lastmod
         name, chunks = open_elements.pop()
+        value = "".join(chunks).strip()
         if name.endswith("loc"):
-            locations.add("".join(chunks))
+            current_loc = value
+        elif name.endswith("lastmod"):
+            current_lastmod = value
+        elif name.endswith("url") and current_loc is not None:
+            entries.append((current_loc, current_lastmod))
 
     parser = expat.ParserCreate()
     parser.StartDoctypeDeclHandler = reject_doctype
@@ -128,7 +145,11 @@ def sitemap_locations(path: Path) -> set[str]:
     parser.CharacterDataHandler = text
     parser.EndElementHandler = end
     parser.Parse(path.read_bytes(), True)
-    return locations
+    return entries
+
+
+def sitemap_locations(path: Path) -> set[str]:
+    return {loc for loc, _ in sitemap_entries(path)}
 
 
 def png_dimensions(path: Path) -> tuple[int, int]:
@@ -140,8 +161,7 @@ def png_dimensions(path: Path) -> tuple[int, int]:
     return int(width), int(height)
 
 
-def conf_seo_maps(root: Path) -> tuple[dict[str, str], dict[str, str]]:
-    """Extract literal PAGE_DESCRIPTIONS and PAGE_TITLES mappings from docs/conf.py."""
+def _conf_ast_dicts(root: Path, names: set[str]) -> dict[str, dict[str, str]]:
     tree = ast.parse((root / "docs/conf.py").read_text(encoding="utf-8"))
     found: dict[str, dict[str, str]] = {}
     for node in tree.body:
@@ -153,11 +173,47 @@ def conf_seo_maps(root: Path) -> tuple[dict[str, str], dict[str, str]]:
         elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
             target_name = node.targets[0].id
             value_node = node.value
-        if target_name in ("PAGE_DESCRIPTIONS", "PAGE_TITLES") and value_node is not None:
+        if target_name in names and value_node is not None:
             parsed = ast.literal_eval(value_node)
             if isinstance(parsed, dict):
                 found[target_name] = {str(k): str(v) for k, v in parsed.items()}
+    return found
+
+
+def conf_seo_maps(root: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """Extract literal PAGE_DESCRIPTIONS and PAGE_TITLES mappings from docs/conf.py."""
+    found = _conf_ast_dicts(root, {"PAGE_DESCRIPTIONS", "PAGE_TITLES"})
     return found.get("PAGE_DESCRIPTIONS", {}), found.get("PAGE_TITLES", {})
+
+
+def conf_canonical_overrides(root: Path) -> dict[str, str]:
+    """Extract literal CANONICAL_OVERRIDES mapping from docs/conf.py."""
+    found = _conf_ast_dicts(root, {"CANONICAL_OVERRIDES"})
+    return found.get("CANONICAL_OVERRIDES", {})
+
+
+def _dangling_schema_refs(payloads: list[object]) -> list[str]:
+    defined_ids: set[str] = set()
+    ref_ids: set[str] = set()
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            node_id = node.get("@id")
+            if isinstance(node_id, str):
+                if "@type" in node:
+                    defined_ids.add(node_id)
+                elif set(node.keys()) == {"@id"}:
+                    ref_ids.add(node_id)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    for payload in payloads:
+        if isinstance(payload, dict) and payload.get("@context") == "https://schema.org":
+            walk(payload.get("@graph"))
+    return sorted(ref_ids - defined_ids)
 
 
 def _validate_social_and_jsonld(
@@ -207,6 +263,9 @@ def _validate_social_and_jsonld(
     elif not required_schema_types.issubset(graph_types):
         missing = sorted(required_schema_types - graph_types)
         errors.append(f"{label}: structured data missing types {missing}")
+    dangling = _dangling_schema_refs(page.json)
+    if dangling:
+        errors.append(f"{label}: dangling structured data @id references {dangling}")
     return errors
 
 
@@ -218,6 +277,9 @@ def _validate_sphinx_output(
     png_size: tuple[int, int],
 ) -> list[str]:
     errors: list[str] = []
+    if (built_dir / "_sources").exists():
+        errors.append("sphinx: _sources directory must not be emitted (set html_copy_source = False)")
+    canonical_overrides = conf_canonical_overrides(root)
     titles: set[str] = set()
     descriptions: set[str] = set()
     for doc in sorted((root / "docs").glob("*.rst")):
@@ -228,6 +290,10 @@ def _validate_sphinx_output(
             errors.append(f"sphinx: missing built doc page {doc.stem}.html")
             continue
         page = Page(html_path.read_text(encoding="utf-8"))
+        if len(page.viewports) != 1:
+            errors.append(f"{doc.stem}.html: expected 1 viewport meta tag, got {len(page.viewports)}")
+        if any(href == "index.html" or href.startswith("index.html#") for href in page.hrefs):
+            errors.append(f"{doc.stem}.html: found non-canonical href='index.html' link")
         title = re.sub(r"\s+", " ", page.title).strip()
         if not title or len(title) > 60:
             errors.append(f"{doc.stem}.html: title length {len(title)} outside 1..60 ({title!r})")
@@ -240,11 +306,14 @@ def _validate_sphinx_output(
         if description in descriptions:
             errors.append(f"{doc.stem}.html: duplicate description")
         descriptions.add(description)
-        expected_url = f"{BASE}{doc.stem}.html"
+        expected_url = canonical_overrides.get(doc.stem, f"{BASE}{doc.stem}.html")
         if page.canonicals != [expected_url]:
-            errors.append(f"{doc.stem}.html: wrong canonical {page.canonicals}")
+            errors.append(f"{doc.stem}.html: wrong canonical {page.canonicals} (expected {expected_url!r})")
         if page.has_keywords_meta:
             errors.append(f"{doc.stem}.html: deprecated meta keywords present")
+        required_types = {"TechArticle", "BreadcrumbList", "WebSite", "ImageObject", "SoftwareApplication"}
+        if doc.stem == "faq":
+            required_types.add("FAQPage")
         errors.extend(
             _validate_social_and_jsonld(
                 f"{doc.stem}.html",
@@ -252,7 +321,7 @@ def _validate_sphinx_output(
                 expected_url=expected_url,
                 expected_image=expected_image,
                 png_size=png_size,
-                required_schema_types={"TechArticle", "BreadcrumbList"},
+                required_schema_types=required_types,
             )
         )
 
@@ -261,11 +330,15 @@ def _validate_sphinx_output(
         search_page = Page(search_path.read_text(encoding="utf-8"))
         if len(search_page.robots) != 1 or "noindex" not in search_page.robots[0]:
             errors.append(f"search.html: expected single noindex robots meta, got {search_page.robots}")
+        if any(href == "index.html" or href.startswith("index.html#") for href in search_page.hrefs):
+            errors.append("search.html: found non-canonical href='index.html' link")
     genindex_path = built_dir / "genindex.html"
     if genindex_path.is_file():
         genindex_page = Page(genindex_path.read_text(encoding="utf-8"))
         if genindex_page.robots != ["noindex,follow"]:
             errors.append(f"genindex.html: expected ['noindex,follow'], got {genindex_page.robots}")
+        if any(href == "index.html" or href.startswith("index.html#") for href in genindex_page.hrefs):
+            errors.append("genindex.html: found non-canonical href='index.html' link")
     return errors
 
 
@@ -277,7 +350,7 @@ def validate(root: Path = ROOT, built_dir: Path | None = None) -> list[str]:
     png_size = png_dimensions(site / "assets/competitor-card.png")
     expected_image = BASE + "assets/competitor-card.png"
 
-    for route, *_ in PAGES:
+    for route, _title, _description, _heading, key in PAGES:
         path = site / route / "index.html"
         if not path.is_file():
             errors.append(f"missing page: {route}")
@@ -314,11 +387,26 @@ def validate(root: Path = ROOT, built_dir: Path | None = None) -> list[str]:
             errors.append(f"{route}: literal Markdown emphasis leaked into HTML")
         if any(a.get("type") != "button" for a in page.buttons):
             errors.append(f"{route}: implicit submit button")
-        required_schema = (
-            {"WebPage", "WebSite", "ImageObject", "SoftwareApplication", "SoftwareSourceCode"}
-            if not route
-            else {"WebPage", "BreadcrumbList"}
-        )
+        if not route:
+            required_schema = {
+                "WebPage",
+                "WebSite",
+                "ImageObject",
+                "SoftwareApplication",
+                "SoftwareSourceCode",
+                "FAQPage",
+            }
+        elif key in _build_marketing_site.ARTICLE_ROUTE_KEYS:
+            required_schema = {
+                "WebPage",
+                "WebSite",
+                "ImageObject",
+                "SoftwareApplication",
+                "BreadcrumbList",
+                "TechArticle",
+            }
+        else:
+            required_schema = {"WebPage", "WebSite", "ImageObject", "BreadcrumbList"}
         errors.extend(
             _validate_social_and_jsonld(
                 route or "/",
@@ -353,18 +441,31 @@ def validate(root: Path = ROOT, built_dir: Path | None = None) -> list[str]:
         expected = {c["name"]: c["status"] for c in matrix["commands"]}
         if Page(catalogue.read_text()).commands != expected:
             errors.append("catalogue differs from authoritative matrix")
-    locations = sitemap_locations(site / "sitemap.xml")
+    canonical_overrides = conf_canonical_overrides(root)
+    entries = sitemap_entries(site / "sitemap.xml")
+    locations = {loc for loc, _ in entries}
+    for loc, lastmod in entries:
+        if not lastmod or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", lastmod):
+            errors.append(f"sitemap entry {loc} missing ISO lastmod date")
     for route, *_ in PAGES:
         if BASE + route not in locations:
             errors.append(f"sitemap missing {route}")
     for doc in (root / "docs").glob("*.rst"):
-        if doc.stem != "index" and BASE + doc.stem + ".html" not in locations:
+        if doc.stem == "index":
+            continue
+        doc_url = BASE + doc.stem + ".html"
+        if doc.stem in canonical_overrides:
+            if doc_url in locations:
+                errors.append(f"sitemap must exclude canonicalized doc {doc.name}")
+        elif doc_url not in locations:
             errors.append(f"sitemap missing {doc.name}")
     if any(not s.startswith(BASE) for s in locations):
         errors.append("sitemap has foreign canonical host")
     llms_path = site / "llms.txt"
     if not llms_path.is_file() or not llms_path.read_text(encoding="utf-8").strip():
         errors.append("missing or empty llms.txt")
+    elif (root / "llms.txt").read_text(encoding="utf-8") != (root / "docs/site/llms.txt").read_text(encoding="utf-8"):
+        errors.append("root llms.txt differs from docs/site/llms.txt")
     conf_descs, conf_titles = conf_seo_maps(root)
     for doc in sorted((root / "docs").glob("*.rst")):
         if doc.stem == "index":

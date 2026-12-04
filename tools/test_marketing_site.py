@@ -84,12 +84,14 @@ class MarketingSiteTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d)
             (out / "quickstart.html").write_text("docs are preserved")
+            (out / "adoption.html").write_text('<a href="index.html">Home</a><a href="index.html#top">Top</a>')
             app = FakeApp(srcdir=str(build.ROOT / "docs"), outdir=str(out), builder=FakeBuilder(name="html"))
             for _ in range(2):
                 (out / "index.html").write_text("Sphinx default")
                 build.deploy_to_sphinx(app, None)
                 assert "Run your Picard task." in (out / "index.html").read_text()
                 assert (out / "quickstart.html").read_text() == "docs are preserved"
+                assert (out / "adoption.html").read_text() == '<a href="./">Home</a><a href="./#top">Top</a>'
                 assert (out / "solutions/bam-to-fastq/index.html").is_file()
 
     def test_failed_or_non_html_build_does_not_publish(self) -> None:
@@ -116,14 +118,26 @@ class MarketingSiteTests(unittest.TestCase):
         assert home.meta.get("twitter:image") == verify.BASE + "assets/competitor-card.png"
         assert isinstance(home.json[0], dict)
         home_types = {node["@type"] for node in home.json[0]["@graph"]}
-        assert {"WebPage", "WebSite", "ImageObject", "SoftwareApplication", "SoftwareSourceCode"}.issubset(home_types)
+        assert {"WebPage", "WebSite", "ImageObject", "SoftwareApplication", "SoftwareSourceCode", "FAQPage"}.issubset(
+            home_types
+        )
+        assert verify._dangling_schema_refs(home.json) == []
 
         sub = verify.Page((build.ROOT / "docs/site/commands/index.html").read_text(encoding="utf-8"))
         assert len(sub.title) <= 60
         assert sub.meta.get("og:type") == "article"
         assert isinstance(sub.json[0], dict)
         sub_types = {node["@type"] for node in sub.json[0]["@graph"]}
-        assert {"WebPage", "BreadcrumbList"}.issubset(sub_types)
+        assert {"WebPage", "WebSite", "ImageObject", "BreadcrumbList"}.issubset(sub_types)
+        assert verify._dangling_schema_refs(sub.json) == []
+
+        guide = verify.Page(
+            (build.ROOT / "docs/site/solutions/markduplicates-memory/index.html").read_text(encoding="utf-8")
+        )
+        assert isinstance(guide.json[0], dict)
+        guide_types = {node["@type"] for node in guide.json[0]["@graph"]}
+        assert {"WebPage", "TechArticle", "BreadcrumbList", "SoftwareApplication"}.issubset(guide_types)
+        assert verify._dangling_schema_refs(guide.json) == []
 
         descs, titles = verify.conf_seo_maps(build.ROOT)
         stems = {p.stem for p in (build.ROOT / "docs").glob("*.rst") if p.stem != "index"}
@@ -131,6 +145,16 @@ class MarketingSiteTests(unittest.TestCase):
         assert stems.issubset(titles)
         assert all(1 <= len(titles[s]) <= 60 for s in stems)
         assert all(80 <= len(descs[s]) <= 165 for s in stems)
+
+        overrides = verify.conf_canonical_overrides(build.ROOT)
+        assert overrides == {"picard-alternatives": verify.BASE + "compare/"}
+        entries = verify.sitemap_entries(build.ROOT / "docs/site/sitemap.xml")
+        assert all(lastmod for _, lastmod in entries)
+        locs = {loc for loc, _ in entries}
+        assert verify.BASE + "picard-alternatives.html" not in locs
+        conf_text = (build.ROOT / "docs/conf.py").read_text(encoding="utf-8")
+        assert "html_copy_source = False" in conf_text
+        assert "html_show_sourcelink = False" in conf_text
 
 
 if __name__ == "__main__":

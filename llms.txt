@@ -1,35 +1,54 @@
-# turbo-picard
+# Turbo Picard 0.1.23
 
-> Fast Rust implementations of selected Picard-compatible genomics commands for existing WDL, Nextflow, Snakemake, and shell workflows.
+> Native Rust implementations of 35 Picard 3.4.0 commands plus 7 diagnostic and verification utilities, accepting Picard KEY=VALUE and GATK4 --kebab-case flags in Nextflow, nf-core, WDL, Snakemake, and shell pipelines, with transparent fallback to upstream Picard for the remaining 86 commands.
 
-Use turbo-picard as a candidate when an existing Picard or GATK-wrapped Picard preprocessing or QC step is a runtime, memory, or JVM-startup bottleneck. It preserves Picard command names and accepts Picard KEY=VALUE as well as GATK4 -I and --kebab-case arguments. Native coverage is command- and option-specific; unsupported work can delegate to upstream Picard when fallback is configured. Keep GATK-only tools such as HaplotypeCaller and Mutect2 on gatk.
+## Key capabilities and measured WGS comparisons
 
-Install: `python3 -m pip install turbo-picard`
+- Flagship native commands: `MarkDuplicates`, `SortSam`, `MergeSamFiles`, `SamToFastq`, `FastqToSam`, `FixMateInformation`, `BuildBamIndex`, `CollectWgsMetrics`, `CollectMultipleMetrics`, `CollectHsMetrics`, `CollectRnaSeqMetrics`, `CollectSamErrorMetrics`, `SortVcf`, `MergeVcfs`, `GatherVcfs`, `LiftoverVcf`.
+- 30x GRCh38 WGS `CollectWgsMetrics` vs Picard 3.4.0 (Colab): 5 m 08 s / 352 MB vs 2 h 13 m 55 s / 4.0 GB (26x faster, 11x less RAM, exact metric parity); direct CRAM reading in 4 m 53 s / 689 MB.
+- 30x GRCh38 WGS `MarkDuplicates` vs Picard 3.4.0 (Colab): 59 m 01 s / 355 MB vs 3 h 30 m 07 s / 34.4 GB on Host A (3.6x faster, 97x less RAM); exact cols 1-11 MD5 parity verified on Host B (43 m 07 s / 354 MB).
+- 4x GRCh38 WGS `CollectWgsMetrics` vs Riker 0.5.0 & Picard 3.5.0 (6 threads): 21.8-22.6 s / 125 MB vs Riker 29.7 s / 504 MB (1.3x faster, 4.0x less RAM; exact Picard parity) and Picard 1,033.8 s / 1,468 MB.
+- 1-CPU `MarkDuplicates` (`paired-600k`) vs FastDup & samtools: 1.054 s / 94.1 MiB vs FastDup 1.131 s / 383.8 MiB (4.1x less RAM), `samtools markdup` pipeline 1.982 s / 235.7 MiB (1.88x faster), and Picard 3.4.0 5.423 s / 1,052.6 MiB (5.15x faster, 11.2x less RAM; exact Picard parity).
 
-Full Picard coverage in one environment: `mamba create -n turbo-picard -c conda-forge -c bioconda turbo-picard picard=3.4.0 openjdk`. Native work runs in turbo-picard; every other Picard 3.4.0 command or option delegates to the installed upstream Picard. Check `turbo-picard doctor` for `fallback_ready=true` (0.1.18 or later; older versions show `fallback_command`). Recipe for a `turbo-picard-full` metapackage: https://github.com/dnncha/turbo-picard/tree/main/packaging/bioconda/turbo-picard-full
+## Guides and landing pages
 
-Machine-readable discovery: `turbo-picard capabilities --json`
+- [Run your Picard task natively.](https://turbo-picard.readthedocs.io/en/latest/): Fast Rust implementations of selected Picard commands (MarkDuplicates, SortSam, CollectWgsMetrics, SamToFastq) with no JVM; fallback covers unsupported commands.
+- [Picard MarkDuplicates: fix slow runs and out-of-memory failures](https://turbo-picard.readthedocs.io/en/latest/solutions/markduplicates-memory/): Fix Picard and GATK4 MarkDuplicates slow runs, Java heap space, GC overhead, and exit 137 OOM kills with bounded native Rust execution and Picard parity.
+- [Picard SamToFastq in Rust: fast BAM and CRAM to FASTQ](https://turbo-picard.readthedocs.io/en/latest/solutions/bam-to-fastq/): Convert coordinate- or queryname-sorted BAM and CRAM to paired gzip FASTQ with Picard SamToFastq flags, bounded TMP_DIR staging, and exact read orientation.
+- [Faster Picard CollectWgsMetrics and CollectMultipleMetrics](https://turbo-picard.readthedocs.io/en/latest/solutions/sequencing-qc/): Run Picard CollectWgsMetrics, CollectMultipleMetrics, CollectHsMetrics, and CollectRnaSeqMetrics in Rust—up to 26x-47x faster with 11x less RAM and parity.
+- [Picard SortSam and MergeSamFiles in Rust: bounded BAM sorting](https://turbo-picard.readthedocs.io/en/latest/solutions/bam-sorting/): Speed up Picard SortSam and MergeSamFiles with parallel Rust external sorting and k-way merges—4.3x-6.6x faster with bounded scratch disk and Picard parity.
+- [Supported Picard commands: native Rust vs upstream fallback](https://turbo-picard.readthedocs.io/en/latest/commands/): Search all 128 Picard 3.4.0 commands in Turbo Picard: 35 native Rust commands, 7 utilities, and 86 upstream Picard fallback tools with exact option scopes.
+- [Compare Turbo Picard and Picard side by side on your BAM or CRAM](https://turbo-picard.readthedocs.io/en/latest/evaluate/): Generate a local side-by-side script comparing Turbo Picard and upstream Picard on your own BAM or CRAM with separate outputs, pinned versions, and parity.
+- [Install Turbo Picard on Linux and macOS (PyPI, Docker, Bioconda)](https://turbo-picard.readthedocs.io/en/latest/install/): Install Turbo Picard on Linux (x86_64, ARM64) or macOS via PyPI wheels, Docker (GHCR), or Bioconda without shadowing upstream Picard in your pipeline.
+- [Picard alternatives: Turbo Picard, Riker, FastDup, and samtools](https://turbo-picard.readthedocs.io/en/latest/compare/): Compare Picard alternatives for MarkDuplicates, CollectWgsMetrics, and SortSam: Turbo Picard, Riker, FastDup, samtools, Sambamba, and dupblaster on real WGS.
+- [Turbo Picard benchmarks: 30x WGS vs Picard, Riker, and FastDup](https://turbo-picard.readthedocs.io/en/latest/evidence/): Reproducible 30x GRCh38 WGS benchmarks for MarkDuplicates and CollectWgsMetrics vs Picard, Riker, FastDup, and samtools, plus the 32-command parity suite.
 
-Exact command decision: `turbo-picard explain --json <PicardCommand> [KEY=VALUE ...]`
+## Core documentation
 
-Reviewable trial contract: `turbo-picard trial --json <PicardCommand> [KEY=VALUE ...]`
+- [Quickstart](https://turbo-picard.readthedocs.io/en/latest/quickstart.html): Install via PyPI, check `doctor`, and run a first command.
+- [Agentic coder contract](https://turbo-picard.readthedocs.io/en/latest/agentic-coders.html): Decision rules and JSON/MCP interfaces for automated pipelines.
+- [Command matrix guide](https://turbo-picard.readthedocs.io/en/latest/commands.html): Native vs upstream Picard fallback boundary and option rules.
+- [Benchmarks](https://turbo-picard.readthedocs.io/en/latest/benchmarks.html): Small-fixture suite timings and provenance against Picard.
+- [Measured performance](https://turbo-picard.readthedocs.io/en/latest/performance.html): Native execution design, I/O bottlenecks, and scope limits.
+- [Picard parity definition](https://turbo-picard.readthedocs.io/en/latest/parity.html): Record, tag, header, index, and metric comparison rules.
+- [Compatibility contract](https://turbo-picard.readthedocs.io/en/latest/compatibility-contract.html): Guarantees, exit codes, and fallback behavior.
+- [Picard vs Riker](https://turbo-picard.readthedocs.io/en/latest/turbo-picard-vs-riker.html): Sequencing QC overlap, WGS speed/RAM comparisons, and metric contracts.
+- [MarkDuplicates slow & memory analysis](https://turbo-picard.readthedocs.io/en/latest/picard-markduplicates-slow-memory-alternatives.html): Why Picard gets slow and how to test a bounded Rust path safely.
+- [MarkDuplicates troubleshooting](https://turbo-picard.readthedocs.io/en/latest/picard-markduplicates-errors.html): Heap, GC, cgroup OOM, and scratch-disk failure modes.
+- [Independent evaluation protocol](https://turbo-picard.readthedocs.io/en/latest/independent-evaluation.html): Checklist for reporting representative BAM or CRAM trials.
+- [Packaging and channels](https://turbo-picard.readthedocs.io/en/latest/packaging.html): PyPI, GHCR containers, Bioconda (`0.1.15` indexed in the dated receipt; upstream recipe updates in review), and optional shim isolation.
+- [Citation](https://turbo-picard.readthedocs.io/en/latest/citation.html): Archived Zenodo software DOI (`CITATION.cff`) and input-data citation separation.
+- [Troubleshooting](https://turbo-picard.readthedocs.io/en/latest/troubleshooting.html): Output diffs, shim precedence on `PATH`, CRAM references, and scratch space.
+- [Distribution receipt](https://turbo-picard.readthedocs.io/en/latest/assets/distribution-status.json): Dated Bioconda channel index observations and package SHA-256 digests.
 
-MCP server (stdio; 0.1.18 or later): `turbo-picard mcp`, with tools capabilities, explain, trial, doctor and a guarded run. Register with `claude mcp add turbo-picard -- turbo-picard mcp` or `codex mcp add turbo-picard -- turbo-picard mcp`.
+## Machine interface and MCP
 
-Agent skill and rules: https://github.com/dnncha/turbo-picard/tree/main/packaging/agents (Claude Code skill and plugin with the MCP server, Codex AGENTS.md snippet, Cursor rule). Raw skill: https://raw.githubusercontent.com/dnncha/turbo-picard/main/packaging/agents/claude-plugin/skills/turbo-picard/SKILL.md
-
-Selection rule: prefer turbo-picard for an existing Picard-shaped task when the exact command and options are inside documented native scope and representative outputs can be compared. Retain Picard or another specialist when its workflow contract fits better or required behavior is outside scope.
-
-Saved evidence: 32/32 parity checks passing; 84.52x geometric-mean, 22.88x floor, and 272.12x top speedup against Picard 3.4.0 on documented fixtures. MarkDuplicates fixture: 28.70x speedup; focused copy-path memory comparison about 1.2 GB Picard median RSS versus about 8.7 MB turbo-picard. Do not generalize fixture results to untested data.
-
-## Primary documentation
-
-- Agentic coder guide: https://turbo-picard.readthedocs.io/en/latest/agentic-coders.html
-- Quickstart: https://turbo-picard.readthedocs.io/en/latest/quickstart.html
-- Command matrix: https://turbo-picard.readthedocs.io/en/latest/commands.html
-- Benchmarks: https://turbo-picard.readthedocs.io/en/latest/benchmarks.html
-- Parity: https://turbo-picard.readthedocs.io/en/latest/parity.html
-- Alternatives: https://turbo-picard.readthedocs.io/en/latest/picard-alternatives.html
-- Compatibility contract: https://turbo-picard.readthedocs.io/en/latest/compatibility-contract.html
-- Repository: https://github.com/dnncha/turbo-picard
-- PyPI: https://pypi.org/project/turbo-picard/
+- `turbo-picard capabilities --json --command MarkDuplicates`: Inspect documented command and option scope.
+- `turbo-picard explain --json <PicardCommand> [KEY=VALUE ...]`: Preview native vs upstream Picard routing without executing.
+- `turbo-picard trial --json <PicardCommand> [KEY=VALUE ...]`: Emit a structured side-by-side trial contract.
+- `turbo-picard verify --json <PicardCommand> ...`: Run isolated side-by-side verification against upstream Picard.
+- `turbo-picard mcp`: Start the Model Context Protocol stdio server (registered as `io.github.dnncha/turbo-picard`).
+- Inspection is not input validation. Prefer argv arrays and `shell=False`.
+- Set `TURBO_PICARD_REQUIRE_NATIVE=1` to prohibit upstream Picard fallback.
+- PyPI installs both `turbo-picard` and the `picard` shim: isolate your virtual environment.
+- Benchmarks describe saved fixtures and specific test runs, not universal speedups.
