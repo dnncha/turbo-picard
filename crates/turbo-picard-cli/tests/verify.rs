@@ -13,13 +13,18 @@ fn cli(cwd: &Path) -> Command {
 }
 
 fn verify(cwd: &Path, args: &[&str], code: i32) -> Output {
-    let output = cli(cwd).arg("verify").args(args).output().unwrap();
+    let output = cli(cwd)
+        .arg("verify")
+        .args(args)
+        .output()
+        .unwrap_or_else(|error| panic!("cannot run verify: {error}"));
     assert_eq!(output.status.code(), Some(code), "{output:?}");
     output
 }
 
 fn report(output: &Output) -> Value {
-    serde_json::from_slice(&output.stdout).unwrap()
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("cannot parse verify output: {error}"))
 }
 
 #[test]

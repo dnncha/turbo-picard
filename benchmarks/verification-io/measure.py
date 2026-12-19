@@ -39,7 +39,7 @@ def version(binary: Path) -> str:
     return subprocess.check_output([binary, "--version"], text=True).strip()
 
 
-def run(binary: Path, case: str, root: Path, baseline: Path, count: int, expected: str) -> dict[str, Any]:
+def run(binary: Path, case: str, root: Path, *, baseline: Path, count: int, expected: str) -> dict[str, Any]:
     target = root / "result.bam"
     stats = root / "measurement"
     env = dict(os.environ, TURBO_PICARD_REQUIRE_NATIVE="1", TURBO_PICARD_THREADS="2")
@@ -107,7 +107,9 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
             for repeat in range(args.repeats + 1):
                 order = ["candidate"] if case == "existing-files" else ["baseline", "candidate"]
                 for name in order[:: -1 if repeat % 2 else 1]:
-                    result = run(binaries[name], case, root, binaries["baseline"], args.records, expected)
+                    result = run(
+                        binaries[name], case, root, baseline=binaries["baseline"], count=args.records, expected=expected
+                    )
                     if repeat:
                         rows.setdefault(name, []).append(result)
             info["cases"][case] = {
