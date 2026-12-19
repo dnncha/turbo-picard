@@ -1,5 +1,60 @@
-<header class="page-head"><p class="breadcrumb"><a href="{{ROOT}}">Turbo Picard</a> / Evaluate / browser-local planning</p><p class="eyebrow">Evaluate / browser-local planning</p><h1>{{HEADING}}</h1><p class="lead">Choose one task and enter paths for the machine where you will run it. Create a script to compare Turbo Picard with upstream Picard using separate outputs.</p></header><div class="article-layout"><aside class="article-nav" aria-label="On this page"><p>On this page</p><a href="#builder">Create a comparison script</a><a href="#read">Read the results</a><a href="#repeat">Repeat and adopt</a><a href="#privacy">Privacy and scope</a><a href="{{ROOT}}evaluate/">Build a comparison →</a></aside><article class="prose">
-<h2 id="builder">Set up one representative comparison.</h2><p>The script creates a fresh directory, installs a pinned wheel in an isolated environment and checks out the matching evaluation tools. It runs Turbo Picard and Picard with separate outputs. It does not overwrite previous evidence or use Java fallback for the native side.</p><p><strong>Prerequisites:</strong> Python 3.11 or newer with <code>venv</code>, Git, and a Java runtime suitable for your upstream Picard jar. Use Picard {{PICARD_VERSION}} to match the project’s reference. Network access is needed for the pinned source checkout and wheel installation—not for uploading your input.</p>
+<header class="page-head">
+  <p class="breadcrumb"><a href="{{ROOT}}">Turbo Picard</a> / Verify</p>
+  <h1>{{HEADING}}</h1>
+  <p class="lead">Compare files you already have, run both programs on one input, or try a three-read example. All checks run on your machine.</p>
+  <div class="actions">
+    <a class="button" href="#existing">I have both outputs ↓</a>
+    <a class="button secondary" href="#run-both">I have one input ↓</a>
+    <a class="text-link" href="{{ROOT}}#adopt">Try the example →</a>
+  </div>
+</header>
+<div class="article-layout">
+<aside class="article-nav" aria-label="On this page">
+  <p>On this page</p>
+  <a href="#existing">Compare existing files</a>
+  <a href="#run-both">Run both programs</a>
+  <a href="#reports">Read the reports</a>
+  <a href="#builder">Retain both outputs</a>
+  <a href="#read">Read a retained trial</a>
+  <a href="#repeat">Repeat and adopt</a>
+  <a href="#privacy">Privacy and scope</a>
+</aside>
+<article class="prose">
+<h2 id="existing">Compare existing files</h2>
+<p>Pair each candidate output with its original. Use Turbo Picard 0.1.24 or later. This check needs no Java and runs without starting either pipeline.</p>
+<section class="file-check" id="file-check" aria-labelledby="file-settings" hidden>
+  <h3 id="file-settings">Build a local command</h3>
+  <p class="fine" id="file-privacy">Only filenames are needed. This page never opens the files, saves your paths or submits them. You can also use placeholders and edit the command locally.</p>
+  <div id="file-pairs"></div>
+  <button type="button" id="add-pair" class="button secondary">+ Add file pair</button>
+  <div class="file-settings">
+    <div class="field"><label for="output-review">New report directory</label><input id="output-review" value="review" autocomplete="off" spellcheck="false" autocapitalize="off"><small>Choose a directory that does not exist yet.</small></div>
+    <label class="strict-label"><input type="checkbox" id="exact-check"> Require identical bytes</label>
+    <div class="field" id="reference-field" hidden><label for="files-reference">CRAM reference FASTA</label><input id="files-reference" placeholder="reference.fa" autocomplete="off" spellcheck="false" autocapitalize="off"></div>
+  </div>
+  <p class="fine" id="check-policy"></p>
+  <p id="file-error" class="error" role="status" aria-atomic="true"></p>
+</section>
+<div id="file-command">{{EXISTING_FILES}}</div>
+<p class="fine">Run the command in your shell. Relative paths start in the directory where you run it. Use full paths in place of <code>~</code> or shell variables.</p>
+<h2 id="run-both">Run both programs on one input</h2>
+<p>Set <code>PICARD_JAR</code> to the upstream JAR and make Java available. The native run cannot fall back to Picard. When it succeeds the second run uses upstream Picard. Allow enough scratch space for both outputs.</p>
+<div class="codebox"><div class="codebar"><span>Shell · one input</span><button type="button" data-copy data-copy-kind="command" disabled>Copy command</button></div><pre tabindex="0"><code>PICARD_JAR=/opt/picard/picard.jar \
+  turbo-picard verify --report-dir sort-check \
+  SortSam I=sample.bam O=sorted.bam SO=coordinate</code></pre><span class="copy-status" role="status" aria-atomic="true"></span></div>
+<p>Each program writes into its own temporary directory. The report remains after the temporary outputs are removed. To keep both sets of files, use the <a href="#builder">retained trial</a> below.</p>
+<h2 id="reports">Read the reports</h2>
+<p>Open <a href="{{ROOT}}assets/example-report.html">an actual offline example</a> or read <code>report.html</code> from your new directory. Check which fields each rule covers. The CLI reports one result per file pair. It stops at the first difference within each pair.</p>
+<dl class="report-key">
+  <dt>0 · Passed</dt><dd>All listed checks agreed. Verify that they cover what your next workflow step reads.</dd>
+  <dt>1 · Difference or failed run</dt><dd>Inspect <code>private.json</code> locally for the first changed field, line or byte, or the failing program’s error.</dd>
+  <dt>2 · Could not compare</dt><dd>Check paths, permissions, options and upstream availability. An invalid invocation can stop before it writes a report.</dd>
+</dl>
+<p>For CI, collect <code>junit.xml</code> even on failure. For a review, use <code>summary.md</code> or the standalone HTML. Both omit filenames and diagnostics. Check counts, timing and platform details before sharing. Keep <code>private.json</code> and stderr private.</p>
+<p><a href="https://turbo-picard.readthedocs.io/en/latest/parity.html#verify-output-checks">Read the exact comparison rules →</a></p>
+<h2 id="builder">Keep both runs for a deeper review</h2>
+<p>This optional runner keeps intermediate outputs and uses its own command-specific comparisons. Its script creates a fresh directory, installs a pinned wheel in an isolated environment and checks out the matching evaluation tools.</p>
+<p>Use Python 3.11 or newer with <code>venv</code>, Git, Java and the upstream Picard JAR. The reference version is Picard {{PICARD_VERSION}}. The script downloads the source and wheel. Your inputs stay on your machine.</p>
 <section class="builder" id="evaluation-builder" aria-label="Comparison script builder"><h3>Enter the comparison settings</h3>
 <div class="field"><label for="trial-command"><span>Command to compare</span></label><select id="trial-command" name="command" required aria-describedby="trial-command-help"><option>MarkDuplicates</option><option>SortSam</option><option>SamToFastq</option><option>CollectMultipleMetrics</option></select><small id="trial-command-help">Uses fixed starter options. Review the generated script against your workflow before running it.</small><small class="field-error" id="trial-command-error" hidden></small></div>
 <div class="field"><label for="trial-input"><span>Input BAM or CRAM path (required)</span></label><input id="trial-input" name="input" value="/data/sample.bam" required autocomplete="off" spellcheck="false" aria-describedby="trial-input-help"><small id="trial-input-help">Use a full path starting with / on the machine where you will run the script. For example, /data/sample.bam.</small><small class="field-error" id="trial-input-error" hidden></small></div>
@@ -7,6 +62,6 @@
 <div class="field"><label for="trial-reference"><span>Reference FASTA path</span></label><input id="trial-reference" name="reference" placeholder="/refs/GRCh38.fa" autocomplete="off" spellcheck="false" aria-describedby="trial-reference-help"><small id="trial-reference-help">Required for CRAM. Use a matching reference assembly and prepare the indexes your tools need. For example, /refs/GRCh38.fa.</small><small class="field-error" id="trial-reference-error" hidden></small></div>
 <button class="button" id="generate-trial" type="button" disabled>Create comparison script</button><p class="fine">This builder does not open your files or upload the paths you enter.</p><p class="error" id="trial-error" role="alert"></p><noscript><p>The interactive builder needs JavaScript. Select and copy the example script below, replace its paths, or use the command-line evaluation guide.</p></noscript></section>
 <div class="codebox"><div class="codebar"><span id="trial-script-label">Example script</span><button type="button" data-copy data-copy-kind="example" disabled>Copy example script</button></div><pre tabindex="0"><code id="trial-script">{{DEFAULT_TRIAL}}</code></pre><span class="copy-status" role="status" aria-atomic="true"></span></div><p id="trial-plan-status" class="fine" role="status" aria-atomic="true">This example uses placeholder paths. Enter your paths and create a comparison script before running it.</p>
-<h2 id="read">Read the comparison, not just the clock.</h2><p>The runner writes <code>real-data-comparison.json</code> and a Markdown report, plus intermediates in its work directory. Look for command status, both exit codes where reported, the comparison rule, digests, artifact paths and timing. PASS means the command-specific comparison matched Picard for this input. FAIL means the comparison did not pass; inspect both exit codes and comparison details to find the cause. A failed or unsupported comparison is not a speed result. Missing measurements do not establish zero runtime or zero memory use.</p><p>The runner uses command-specific comparisons. It does not assert that compressed files are byte-for-byte identical or that every possible downstream behaviour has been tested. Review the comparison contract, inspect requested sidecars and run your downstream consumer before adoption.</p><p>The default runner records one timed invocation per side, not a statistically robust benchmark. For a performance decision, repeat with fresh directories and comparable resource allocations. Record compression settings, thread counts, storage, input characteristics and peak process memory separately; do not infer peak memory from a successful run.</p>
+<h2 id="read">Read a retained trial</h2><p>The runner writes <code>real-data-comparison.json</code> and a Markdown report, plus intermediates in its work directory. Look for command status, both exit codes where reported, the comparison rule, digests, artifact paths and timing. PASS means the command-specific comparison matched Picard for this input. For a failed check, inspect both exit codes and comparison details. A failed or unsupported comparison is not a speed result. Missing measurements do not establish zero runtime or zero memory use.</p><p>The runner uses command-specific comparisons. It does not assert that compressed files are byte-for-byte identical or that every possible downstream behaviour has been tested. Review the comparison contract, inspect requested sidecars and run your downstream consumer before adoption.</p><p>The default runner records one timed invocation per side, not a statistically robust benchmark. For a performance decision, repeat with fresh directories and comparable resource allocations. Record compression settings, thread counts, storage, input characteristics and peak process memory separately. A successful run by itself tells you little about peak memory.</p>
 <h2 id="repeat">Make the test match the workflow.</h2><p>The builder is deliberately limited to fixed supported trial tasks. For MarkDuplicates, add permitted <code>--markduplicates-arg KEY=VALUE</code> arguments to match your workflow after checking their scope. Input, output and metrics paths belong to the runner. Other advanced configurations may need a carefully constructed manual comparison rather than this starter.</p><p>Test representative read groups, libraries, duplicate families, input orders and formats. A mitochondrion or a synthetic BAM cannot stand in for every whole-genome cohort. Once the required outputs agree and the measured trade-off is worthwhile, pin the chosen executable and change only that task.</p>
 <h2 id="privacy">Evidence stays under your control.</h2><p>The interactive builder sends no form fields to a server and stores no paths in URLs or browser storage. Copying or running the generated script is your action. The hosted documentation service may provide its own site infrastructure and analytics; that is separate from this local planner.</p><p>The runner’s <code>shareable.md</code> summary omits local paths, input hashes, raw arguments and raw data. Review it before posting. Full reports and intermediate files can contain sensitive details; do not attach them publicly by default. Failed runs are retained for investigation. Cleanup is an explicit separate decision.</p><div class="related"><a href="https://turbo-picard.readthedocs.io/en/latest/independent-evaluation.html">Independent evaluation protocol and report checklist →</a><a href="https://turbo-picard.readthedocs.io/en/latest/real-data-evaluation.html">Complete evaluation contract and options ↗</a><a href="https://github.com/dnncha/turbo-picard/blob/v{{VERSION}}/tools/compare_real_data.py">Read the runner you will execute ↗</a><a href="https://github.com/dnncha/turbo-picard/issues/new?template=trial-report.yml">Share a reviewed trial summary ↗</a></div></article></div>

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>2 of 2 checks passed · Turbo Picard</title>
+<style>
+:root{color-scheme:light;--ink:#142b25;--sub:#425d52;--rule:#d4e0d9;--good:#126541;--bad:#a33116;font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink);background:#f4f7f3}
+*{box-sizing:border-box}
+body{margin:0 auto;width:min(100% - 32px,840px);padding:clamp(20px,5vw,64px) 0}
+header,header b,footer,.runs{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap}
+header b{font-size:1.2rem;letter-spacing:-.04em}
+header svg{width:36px;height:36px}
+header span,small,footer{font-size:.88rem;color:var(--sub)}
+main{background:white;margin:22px 0;border:1px solid var(--rule);border-radius:16px;overflow:hidden}
+section{padding:clamp(20px,4vw,36px)}
+.verdict{background:#fff1e9;border-left:6px solid var(--bad)}
+.pass{background:#e8f6e9;border-color:var(--good)}
+.verdict span{font-weight:650;overflow-wrap:anywhere}
+h1,h2,h3,p,ol{margin:0}
+h1{font-size:clamp(2rem,5vw,3.45rem);line-height:1.08;letter-spacing:-.055em;margin:12px 0}
+h2{font-size:1.3rem;letter-spacing:-.03em;margin-bottom:12px}
+h3{font-size:1.06rem}
+p{color:var(--sub);max-width:65ch}
+ol{padding:0;list-style:none}
+li{display:grid;grid-template-columns:auto 1fr auto;gap:6px 18px;border-top:1px solid var(--rule);padding:20px 0;align-items:baseline;break-inside:avoid}
+li:last-child{padding-bottom:0}
+.index,.runs b{font-variant-numeric:tabular-nums}
+.index{font-size:.9rem;color:var(--sub)}
+li p{font-size:.96rem;margin:.25rem 0}
+li small{font-weight:600}
+.ok{color:var(--good)}
+.bad{color:var(--bad)}
+.runs{justify-content:flex-start;margin:16px 0}
+.runs div{flex:1 1 178px;padding:14px 0;border-top:1px solid var(--rule)}
+.runs b{display:block;font-size:1.6rem;letter-spacing:-.04em}
+.runs+p{font-size:.9rem}
+section+section+section{padding-top:0}
+footer{align-items:baseline}
+footer p{max-width:66ch}
+@media(max-width:540px){li{grid-template-columns:1fr auto}.index{display:none}li p{grid-column:1/-1}header{gap:6px}.runs{gap:4px}li div{display:contents}li strong{grid-column:2;grid-row:1}li small{grid-column:1/-1}}
+@media print{body{width:100%;padding:0}main{border-radius:0}section{padding:16px}h1{font-size:24pt}h2{break-after:avoid}header svg{display:none}}
+</style>
+</head>
+<body>
+<header><b><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" aria-hidden="true"><title>Turbo Picard</title><rect width="256" height="256" rx="56" fill="#142b25"/><rect x="3" y="3" width="250" height="250" rx="53" fill="none" stroke="#24463a" stroke-width="4"/><path fill="#6fa987" d="M51 66H125L139 92H51Q45 92 45 86V72Q45 66 51 66Z"/><path fill="#d9ef9f" d="M51 115H153L161 128L153 141H51Q45 141 45 135V121Q45 115 51 115Z"/><path fill="#6fa987" d="M51 164H139L125 190H51Q45 190 45 184V170Q45 164 51 164Z"/><path fill="#d9ef9f" d="M143 66H175L211 128L175 190H143L179 128Z"/></svg> Turbo Picard</b><span>Verification report · v0.1.24</span></header>
+<main><section class="verdict pass"><span>MarkDuplicates example</span><h1>2 of 2 checks passed</h1><p>Native MarkDuplicates matched the bundled Picard 3.4.0 alignment and metrics on three synthetic reads. Next, run verify on representative data.</p></section><section><h2>Output checks</h2><ol><li><span class="index">01</span><div><h3>Alignment</h3><p>Sort order, ordered contig names and lengths, read groups, ordered records, flags and tags. Other header metadata is excluded.</p><small>3 matching records</small></div><strong class="ok">Pass</strong></li><li><span class="index">02</span><div><h3>Metrics</h3><p>Metrics classes, columns, values and histograms at printed precision. Comments and blank lines are excluded.</p><small>3 matching lines</small></div><strong class="ok">Pass</strong></li></ol></section><section><h2>Execution</h2><div class="runs"><div><span>Turbo Picard</span><b>30 ms</b><small>Exit code 0</small></div></div><p>Times cover command execution only. Comparison time is excluded.</p></section></main>
+<footer><p>Filenames, paths, arguments, diagnostic text and record values are omitted. Review counts, platform and timings before sharing.</p><span>linux / x86_64</span></footer>
+</body>
+</html>

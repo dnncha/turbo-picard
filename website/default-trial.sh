@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Review paths and fixed trial options before execution. No input is uploaded.
-# Set TMPDIR to suitable scratch storage before running, if needed.
 python3 -c 'import sys; assert sys.version_info >= (3, 11), "Python 3.11+ required"'
 for tool in git java; do command -v "$tool" >/dev/null; done
 work="$(mktemp -d)"
@@ -19,5 +17,3 @@ turbo_prefix="$("$work/venv/bin/python" -c 'import shlex,sys; from pathlib impor
   --output-dir "$work/results" \
   --shareable-report "$work/results/shareable.md"
 printf 'Evidence retained in %s/results\n' "$work"
-# Compare status, scientific outputs and your downstream consumer.
-# One timing per side is not a repeat-run benchmark. Failed runs are retained.

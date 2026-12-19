@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const cp=require('node:child_process');
 const os=require('node:os');
-const {quote,buildTrial}=require('./assets/site.js');
+const {quote,buildTrial,buildFileCheck}=require('./assets/site.js');
 const base={version:'0.1.14',command:'MarkDuplicates',input:'/data/sample.bam',jar:'/opt/picard/picard.jar',reference:''};
 let checks=0;
 function check(fn){fn();checks++;}
@@ -11,13 +11,29 @@ check(()=>assert.equal(
  buildTrial(base),
  fs.readFileSync(__dirname+'/default-trial.sh','utf8').trim().replace(/\{\{VERSION\}\}/g,base.version)
 ));
+const comparison = {folder:"results folder",pairs:[["/data/O'Brien $(date).bam","original.bam"],["new.txt","old.txt"]]};
+check(()=>{
+  const line=buildFileCheck(comparison);
+  cp.execFileSync('bash',['-n'],{input:line});
+  const parser='import json,shlex,sys; print(json.dumps(shlex.split(sys.stdin.read())))';
+  const parsed=JSON.parse(cp.execFileSync('python3',['-c',parser],{input:line.split('\\'+'\n').join(' '),encoding:'utf8'}));
+  assert.deepEqual(parsed,['turbo-picard','verify','--report-dir',comparison.folder,'--files',...comparison.pairs[0],'--files',...comparison.pairs[1]]);
+});
+for (const bad of ['', '-flag', '~user/file', 'one\ntwo', 'nul\0two', 'original.bam']) {
+  check(()=>assert.throws(()=>buildFileCheck({folder:'report',pairs:[[bad,'original.bam']]})));
+}
+check(()=>assert.throws(()=>buildFileCheck({folder:'report',pairs:[]})));
+const cramCheck={folder:'report',pairs:[['in.CRAM','other.cram']]};
+check(()=>assert.throws(()=>buildFileCheck(cramCheck)));
+check(()=>assert.match(buildFileCheck({...cramCheck,reference:'ref.fa'}),/--reference 'ref.fa'/));
+check(()=>assert.match(buildFileCheck({...cramCheck,exact:true}),/--bytewise/));
 for (const command of ['MarkDuplicates','SortSam','SamToFastq','CollectMultipleMetrics']) {
  check(()=>assert.match(buildTrial({...base,command}),new RegExp('--commands '+command)));
 }
 for (const input of ['/data/a b.bam',"/data/O'Brien.bam",'/data/$(touch PWNED).bam','/data/`echo bad`.bam','/data/"double".bam']) {
  check(()=>{
   const script=buildTrial({...base,input,jar:"/opt/O'Brien/$() picard.jar"});
-  cp.execFileSync('bash',['-n'],{input:script}); // Parse only. Never execute.
+  cp.execFileSync('bash',['-n'],{input:script});
   const parser='import json,shlex,sys; a=shlex.split(sys.stdin.read().replace("\\\\\\n"," ")); i=a.index("--input-bam"); j=a.index("--picard-command"); print(json.dumps([a[i+1], shlex.split(a[j+1])]))';
   const trial=script.slice(script.indexOf('"$work/venv/bin/python" "$work/source/tools/compare_real_data.py"'));
   const parsed=JSON.parse(cp.execFileSync('python3',['-c',parser],{input:trial,encoding:'utf8'}));
@@ -32,7 +48,7 @@ check(()=>assert.throws(()=>buildTrial({...base,command:'CollectRrbsMetrics'})))
 check(()=>assert.throws(()=>buildTrial({...base,version:base.version+'; touch bad'})));
 check(()=>assert.throws(()=>buildTrial({...base,jar:'https://example.com/picard.jar'})));
 check(()=>assert.equal(quote("a'b"),"'a'\"'\"'b'"));
-// Recovery must identify the failing control without changing accepted paths.
+
 for (const [changes,fieldId,code] of [
  [{input:''},'trial-input','input.required'],
  [{input:'relative.bam'},'trial-input','input.relative'],
@@ -53,7 +69,7 @@ for (const [changes,fieldId,code] of [
 check(()=>assert.doesNotThrow(()=>buildTrial({...base,input:'/'+'a'.repeat(4091)+'.bam'})));
 check(()=>assert.doesNotThrow(()=>buildTrial({...base,input:'/data/研究 🧬.BAM',reference:'   '})));
 const bash=cp.execFileSync('bash',['-c','printf %s "$BASH"'],{encoding:'utf8'});
-// Resolve through pyenv/env wrappers before restricting PATH to the prerequisite sandbox.
+
 const python=cp.execFileSync('python3',['-c','import os,sys; print(os.path.realpath(sys.executable))'],{encoding:'utf8'}).trim();
 for (const [label,script] of [
  ['generated',buildTrial(base)],

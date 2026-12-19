@@ -184,6 +184,23 @@ def main() -> None:
         expected_total = len(statuses)
         expected_accelerated = sum(1 for status in statuses if status != "fallback-only")
         page.set_viewport_size({"width": 1280, "height": 1000})
+        visit("")
+        assert page.locator("#command-lookup option").count() == expected_total
+        page.locator('[data-verdict="diff"]').click()
+        expect(page.locator("#demo-flag")).to_have_text("0")
+        expect(page.locator("#specimen-outcome")).to_contain_text("record 2")
+        page.locator('[data-verdict="match"]').click()
+        expect(page.locator("#demo-flag")).to_have_text("1024")
+        page.locator("#command-lookup").select_option("CollectRrbsMetrics")
+        expect(page.locator("#lookup-verdict")).to_contain_text("Requires upstream Picard")
+        assert (page.locator("#lookup-jump").get_attribute("href") or "").endswith("commands/#CollectRrbsMetrics")
+        if not args.offline_render:
+            page.locator("#lookup-jump").click()
+            expect(page.locator("#command-search")).to_have_value("CollectRrbsMetrics")
+            assert page.locator("[data-command]:visible").count() == 1
+            page.locator("#clear-filters").click()
+            assert page.locator("[data-command]:visible").count() == expected_total
+        report["checks"].append("home: example flag states and command support route")
         visit("commands/")
         page.locator("#command-search").fill("CollectRrbsMetrics")
         assert page.locator("[data-command]:visible").count() == 1
@@ -202,7 +219,7 @@ def main() -> None:
 
         page.on("request", record_request)
         copy = page.locator("#trial-script").locator("..").locator("..").locator("[data-copy]")
-        status = page.locator(".copy-status")
+        status = copy.locator("..").locator("..").locator(".copy-status")
 
         def clipboard(body: str) -> None:
             page.evaluate(
@@ -212,6 +229,25 @@ def main() -> None:
             )
 
         clipboard("async text=>{window.__copied=text}")
+        page.locator("#add-pair").click()
+        expect(page.locator("#file-command")).to_be_hidden()
+        page.locator("#file-pairs fieldset").nth(1).locator("input").first.fill("my file.txt")
+        page.locator("#file-pairs fieldset").nth(1).locator("input").last.fill("original.txt")
+        page.locator("#file-command [data-copy]").click()
+        expect(page.locator("#file-command .copy-status")).to_contain_text("Command copied")
+        assert page.evaluate("window.__copied") == page.locator("#file-command code").text_content()
+        assert page.evaluate("window.__copied").count("--files") == 2
+        page.locator("#file-pairs fieldset").nth(1).locator("button").click()
+        assert page.locator("#file-pairs fieldset").count() == 1
+        page.locator("#file-pairs input").first.fill("/data/patient.cram")
+        expect(page.locator("#file-command")).to_be_hidden()
+        page.locator("#files-reference").fill("/data/my ref.fa")
+        expect(page.locator("#file-command code")).to_contain_text("--reference '/data/my ref.fa'")
+        page.locator("#exact-check").check()
+        expect(page.locator("#file-command code")).to_contain_text("--bytewise")
+        expect(page.locator("#file-command code")).not_to_contain_text("--reference")
+        assert "patient" not in page.url
+        report["checks"].append("existing files: pair controls, exact bytes, CRAM, clipboard and local paths")
         copy.click()
         expect(status).to_contain_text("Example script copied. Replace the example paths")
         assert page.evaluate("window.__copied") == page.locator("#trial-script").inner_text()
@@ -326,7 +362,7 @@ def main() -> None:
             assert nojs.locator("[data-command]").count() == expected_total
             nojs.goto(f"http://127.0.0.1:{server.server_port}/evaluate/")
             assert nojs.locator("#generate-trial").is_disabled()
-            assert nojs.locator("[data-copy]").is_disabled()
+            assert nojs.locator("[data-copy]:enabled").count() == 0
             assert nojs.locator("#trial-script").inner_text().startswith("#!/usr/bin/env bash")
             assert nojs.locator("noscript").is_visible()
             context.close()

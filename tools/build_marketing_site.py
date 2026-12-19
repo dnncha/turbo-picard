@@ -17,13 +17,13 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "https://turbo-picard.readthedocs.io/en/latest/"
 REPO = "https://github.com/dnncha/turbo-picard"
-SITE_LASTMOD = "2026-12-03"
+SITE_LASTMOD = "2026-12-19"
 EXCLUDED_SITEMAP_STEMS = frozenset({"picard-alternatives"})
 PAGES = [
     (
         "",
         "Turbo Picard: Fast Rust Picard Tools (MarkDuplicates & QC)",
-        "Fast Rust implementations of selected Picard commands (MarkDuplicates, SortSam, CollectWgsMetrics, SamToFastq) with no JVM; fallback covers unsupported commands.",
+        "Run selected Picard commands in Rust, compare outputs locally and save a verification report. Upstream Picard fallback covers unsupported commands.",
         "Run your Picard task natively.",
         "home",
     ),
@@ -58,15 +58,15 @@ PAGES = [
     (
         "commands/",
         "Supported Picard Commands in Rust (128 Tools) | Turbo Picard",
-        "Search all 128 Picard 3.4.0 commands in Turbo Picard: 35 native Rust commands, 7 utilities, and 86 upstream Picard fallback tools with exact option scopes.",
-        "Supported Picard commands: native Rust vs upstream fallback",
+        "Search 121 Picard commands and seven Turbo Picard utilities. Check native Rust coverage, option limits and which tasks require upstream Picard.",
+        "Which Picard commands run in Rust?",
         "commands",
     ),
     (
         "evaluate/",
         "Verify Turbo Picard vs Picard Parity on Your BAM or CRAM",
-        "Generate a local side-by-side script comparing Turbo Picard and upstream Picard on your own BAM or CRAM with separate outputs, pinned versions, and parity.",
-        "Compare Turbo Picard and Picard side by side on your BAM or CRAM",
+        "Compare existing files or run Turbo Picard and Picard side by side. Find the first difference and export an offline report or a JUnit result for CI.",
+        "Compare your results with Picard",
         "evaluate",
     ),
     (
@@ -108,24 +108,47 @@ COMMAND_GUIDE_LINKS: dict[str, list[tuple[str, str]]] = {
     "FastqToSam": [("../solutions/bam-to-fastq/", "BAM to FASTQ export guide")],
 }
 
+UTILITIES = frozenset({"AccelerationStatus", "capabilities", "doctor", "explain", "mcp", "trial", "verify"})
 HOME_FAQS: list[tuple[str, str]] = [
     (
-        "Can this replace all of Picard?",
-        "No. This is not a full Picard suite: 42 commands have native or scoped-native Rust implementations and 86 require upstream Picard fallback. Check your exact command and options first, or read the full FAQ.",
-    ),
-    (
-        "How does it compare to Riker, FastDup, and samtools?",
-        "Turbo Picard is the only Rust tool keeping Picard\u2019s CLI and Picard-identical outputs across both duplicate marking and QC. On 4x GRCh38 WGS QC, it matched Picard 3.5.0 while running ~46x faster than Picard and 1.3x faster with 4.0x less RAM than riker wgs. On 1-CPU MarkDuplicates (paired-600k), it beat Picard (5.15x faster, 11.2x less RAM), FastDup (4.1x less RAM), and the samtools markdup pipeline (1.88x faster).",
+        "Can I replace every Picard command?",
+        "No. This is not a full Picard suite. Some tasks have a limited native implementation. Check the command and its options, then compare representative outputs before changing a workflow.",
     ),
     (
         "Do I need Java or a GPU?",
-        "Native commands run on the CPU with no Java or GPU required. Keep Java + picard.jar available only if you want fallback for unsupported commands or to run side-by-side comparisons.",
+        "Native commands, the built-in example and comparisons of existing files run on a CPU without Java. Keep Java and upstream Picard for fallback or to run both programs side by side.",
     ),
     (
-        "What about PDF charts and reproducibility?",
-        "Metrics text and histograms match Picard\u2019s contract; chart sidecars are lightweight PDF summaries rather than full R plots. Pin versions via PyPI, Docker, or Bioconda and verify representative data before rollout.",
+        "What does a passing comparison mean?",
+        "It means the listed outputs agreed under the checks in that report. For example, alignment checks include ordered records and tags but exclude program header lines. Use --bytewise if every byte matters.",
+    ),
+    (
+        "What about PDF charts?",
+        "Some commands produce lightweight PDF summaries. Check the metrics text and inspect charts yourself. The PDF check looks only for start and end markers.",
+    ),
+    (
+        "Which reports can I share?",
+        "Keep private.json and stderr local. HTML, Markdown and JUnit omit filenames, paths, command arguments, record values and error messages. Review remaining counts, platform and timing details before sharing.",
     ),
 ]
+
+
+def command_options(matrix: dict[str, Any]) -> str:
+    groups: dict[str, list[str]] = {
+        "Rust implementation": [],
+        "Upstream Picard required": [],
+        "Turbo Picard utilities": [],
+    }
+    for cmd in matrix["commands"]:
+        name = cmd["name"]
+        state = "utility" if name in UTILITIES else cmd["status"]
+        group = {"utility": "Turbo Picard utilities", "fallback-only": "Upstream Picard required"}.get(
+            state, "Rust implementation"
+        )
+        selected = " selected" if name == "MarkDuplicates" else ""
+        groups[group].append(f'<option value="{esc(name)}" data-kind="{esc(state)}"{selected}>{esc(name)}</option>')
+    return "".join(f'<optgroup label="{label}">{"".join(options)}</optgroup>' for label, options in groups.items())
+
 
 ARTICLE_ROUTE_KEYS = frozenset({"markduplicates", "fastq", "qc", "sorting", "compare", "evidence"})
 
@@ -138,18 +161,19 @@ def prefix(route: str) -> str:
     return "../" * len(route.strip("/").split("/")) if route else "./"
 
 
-def code(text: str, label: str = "Shell") -> str:
-    return f'<div class="codebox"><div class="codebar"><span>{esc(label)}</span><button type="button" data-copy data-copy-kind="command" disabled>Copy command</button></div><pre tabindex="0"><code>{esc(text)}</code></pre><span class="copy-status" role="status" aria-atomic="true"></span></div>'
+def code(text: str, label: str = "Shell", *, multiple: bool = False) -> str:
+    kind = "commands" if multiple else "command"
+    return f'<div class="codebox"><div class="codebar"><span>{esc(label)}</span><button type="button" data-copy data-copy-kind="{kind}" disabled>Copy {kind}</button></div><pre tabindex="0"><code>{esc(text)}</code></pre><span class="copy-status" role="status" aria-atomic="true"></span></div>'
 
 
 def command_catalogue(matrix: dict[str, Any]) -> str:
-    utility = {"AccelerationStatus", "capabilities", "doctor", "explain", "mcp", "trial", "verify"}
     cards: list[str] = []
     for c in matrix["commands"]:
         name, status = c["name"], c["status"]
+        kind = "utility" if name in UTILITIES else status
         badge = (
-            "Inspection utility"
-            if name in utility
+            "Turbo Picard utility"
+            if name in UTILITIES
             else {
                 "native": "Native implementation",
                 "partial-native": "Native within listed scope",
@@ -170,7 +194,7 @@ def command_catalogue(matrix: dict[str, Any]) -> str:
             detail_links.append(f'<a href="{esc(href)}">{esc(label)} →</a>')
         links_html = " · ".join(detail_links)
         cards.append(
-            f'<article class="command-row" id="{esc(name)}" data-command="{esc(name)}" data-status="{esc(status)}"><div><h2>{esc(name)}</h2><span class="badge {esc(status)}">{badge}</span></div><p>{esc(scope)}</p><details><summary>Scope and verification</summary><p><strong>Boundary:</strong> {esc(c["fallback_scope"])}</p>{links_html}</details></article>'
+            f'<article class="command-row" id="{esc(name)}" data-command="{esc(name)}" data-status="{esc(status)}" data-kind="{esc(kind)}"><div><h2>{esc(name)}</h2><span class="badge {esc(status)}">{badge}</span></div><p>{esc(scope)}</p><details><summary>Scope and verification</summary><p><strong>Boundary:</strong> {esc(c["fallback_scope"])}</p>{links_html}</details></article>'
         )
     return "\n".join(cards)
 
@@ -254,9 +278,8 @@ def citation_same_as(root: Path) -> list[str]:
 
 def render_llms_txt(version: str, matrix: dict[str, Any]) -> bytes:
     commands: list[dict[str, Any]] = matrix["commands"]
-    utility = {"AccelerationStatus", "capabilities", "doctor", "explain", "mcp", "trial", "verify"}
     native_or_scoped = [c for c in commands if c.get("status") != "fallback-only"]
-    utility_count = sum(1 for c in native_or_scoped if c.get("name") in utility)
+    utility_count = sum(1 for c in native_or_scoped if c.get("name") in UTILITIES)
     picard_native_count = len(native_or_scoped) - utility_count
     fallback_count = len(commands) - len(native_or_scoped)
     picard_ref = matrix["picard_reference"]
@@ -309,6 +332,8 @@ def render_llms_txt(version: str, matrix: dict[str, Any]) -> bytes:
             "- `turbo-picard capabilities --json --command MarkDuplicates`: Inspect documented command and option scope.",
             "- `turbo-picard explain --json <PicardCommand> [KEY=VALUE ...]`: Preview native vs upstream Picard routing without executing.",
             "- `turbo-picard trial --json <PicardCommand> [KEY=VALUE ...]`: Emit a structured side-by-side trial contract.",
+            "- `turbo-picard verify --demo`: Run native MarkDuplicates on three bundled reads and compare to saved Picard 3.4.0 outputs.",
+            "- `turbo-picard verify --files LEFT RIGHT --report-dir NEW_DIR`: Compare existing outputs without Java. Repeat --files for sidecars. Keep private.json local. Review summary.md, report.html or junit.xml before sharing.",
             "- `turbo-picard verify --json <PicardCommand> ...`: Run isolated side-by-side verification against upstream Picard.",
             "- `turbo-picard mcp`: Start the Model Context Protocol stdio server (registered as `io.github.dnncha/turbo-picard`).",
             "- Inspection is not input validation. Prefer argv arrays and `shell=False`.",
@@ -390,6 +415,27 @@ def render_all(root: Path = ROOT) -> dict[str, bytes]:
         raise ValueError("benchmark count does not match evidence")
     manifest = json.loads((root / "benchmarks/real-data/manifest.json").read_text())
     chrome = (root / "website/layout.html").read_text()
+    fallback_count = sum(c["status"] == "fallback-only" for c in matrix["commands"])
+    native_count = sum(c["status"] != "fallback-only" and c["name"] not in UTILITIES for c in matrix["commands"])
+    install_demo = "\n".join(
+        [
+            "python3 -m venv .venv",
+            ". .venv/bin/activate",
+            f"python3 -m pip install turbo-picard=={version}",
+            "turbo-picard verify --demo --report-dir first-check",
+        ]
+    )
+    file_command = " \\\n  ".join(
+        [
+            "turbo-picard verify --report-dir review",
+            "--files new.bam original.bam",
+            "--files new.metrics.txt original.metrics.txt",
+        ]
+    )
+    faqs = "".join(
+        f"<details{' open' if index == 0 else ''}><summary>{esc(question)}</summary><p>{esc(answer)}</p></details>"
+        for index, (question, answer) in enumerate(HOME_FAQS)
+    )
     author_person: dict[str, Any] = {
         "@type": "Person",
         "name": "Donncha O'Toole",
@@ -514,6 +560,12 @@ def render_all(root: Path = ROOT) -> dict[str, bytes]:
             "SCHEMA": json.dumps(schema_doc, ensure_ascii=False).replace("<", "\\u003c"),
             "ROUTE": key,
             "BENCHMARK_DATE": data["date"],
+            "HOME_FAQS": faqs,
+            "COMMAND_OPTIONS": command_options(matrix),
+            "NATIVE_COUNT": str(native_count),
+            "FALLBACK_COUNT": str(fallback_count),
+            "INSTALL_DEMO": code(install_demo, "Shell · isolated environment", multiple=True),
+            "EXISTING_FILES": code(file_command, "Shell · existing outputs"),
             "GM": f"{data['summary']['geometric_mean_speedup']:.2f}x",
             "FLOOR": f"{data['summary']['floor_speedup']:.2f}x",
             "TOP": f"{data['summary']['top_speedup']:.2f}x",
@@ -550,6 +602,12 @@ def render_all(root: Path = ROOT) -> dict[str, bytes]:
 def build(root: Path = ROOT, check: bool = False) -> list[str]:
     mismatches: list[str] = []
     for rel, body in render_all(root).items():
+        if rel == "llms.txt":
+            top = root / rel
+            if not top.is_file() or top.read_bytes() != body:
+                mismatches.append("root llms.txt")
+                if not check:
+                    top.write_bytes(body)
         target = root / "docs/site" / rel
         if not target.exists() or target.read_bytes() != body:
             mismatches.append(rel)

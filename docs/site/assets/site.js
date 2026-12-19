@@ -1,4 +1,3 @@
-/* Progressive enhancement only: content is server-readable without this file. */
 (function () {
   'use strict';
   const COMMANDS = new Set(['MarkDuplicates', 'SortSam', 'SamToFastq', 'CollectMultipleMetrics']);
@@ -54,8 +53,6 @@
     const reference = path(values.reference, 'reference', /\.cram$/i.test(input));
     const lines = [
       '#!/usr/bin/env bash', 'set -euo pipefail',
-      '# Review paths and fixed trial options before execution. No input is uploaded.',
-      '# Set TMPDIR to suitable scratch storage before running, if needed.',
       'python3 -c \'import sys; assert sys.version_info >= (3, 11), "Python 3.11+ required"\'',
       'for tool in git java; do command -v "$tool" >/dev/null; done',
       'work="$(mktemp -d)"', 'printf \'Trial directory: %s\\n\' "$work"',
@@ -69,17 +66,38 @@
       '  --input-bam ' + quote(input) + ' \\',
     ];
     if (reference) lines.push('  --reference-fasta ' + quote(reference) + ' \\');
-    // The runner shlex-parses this prefix; quote at BOTH the inner and outer layer.
+
     lines.push('  --picard-command ' + quote('java -jar ' + quote(jar)) + ' \\',
       '  --turbo-picard-command "$turbo_prefix" \\',
       '  --output-dir "$work/results" \\',
       '  --shareable-report "$work/results/shareable.md"',
-      'printf \'Evidence retained in %s/results\\n\' "$work"',
-      '# Compare status, scientific outputs and your downstream consumer.',
-      '# One timing per side is not a repeat-run benchmark. Failed runs are retained.');
+      'printf \'Evidence retained in %s/results\\n\' "$work"');
     return lines.join('\n');
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = {quote, buildTrial};
+  function buildFileCheck({pairs, folder, exact = false, reference = ''}) {
+    function filename(value, label) {
+      const raw = String(value || '');
+      if (!raw.trim()) throw new Error('Enter ' + label + '.');
+      if (/[\x00-\x1f\x7f\u2028\u2029]/.test(raw)) throw new Error('Remove the line break or hidden character in ' + label + '.');
+      if (/^[~-]/.test(raw)) throw new Error('Use an absolute path or a path starting with ./ for ' + label + '.');
+      return quote(raw);
+    }
+    const parts = ['turbo-picard verify --report-dir ' + filename(folder, 'a new report directory')];
+    if (!pairs.length) throw new Error('Enter at least one pair of files.');
+    if (exact) parts[0] += ' --bytewise';
+    else if (pairs.some(pair => pair.some(name => /\.cram$/i.test(name)))) {
+      parts.push('--reference ' + filename(reference, 'the CRAM reference FASTA'));
+    }
+    pairs.forEach(([left, right], index) => {
+      const label = ' for pair ' + (index + 1);
+      const a = filename(left, 'the candidate path' + label);
+      const b = filename(right, 'the original path' + label);
+      if (left === right) throw new Error('Choose two different files' + label + '.');
+      parts.push('--files ' + a + ' ' + b);
+    });
+    return parts.join(' \\\n  ');
+  }
+  if (typeof module !== 'undefined' && module.exports) module.exports = {quote, buildTrial, buildFileCheck};
   if (typeof document === 'undefined') return;
 
   const COPY = {
@@ -101,7 +119,7 @@
     const messages = COPY[copyKind(button)];
     button.textContent = button.dataset.copying ? messages.pending : messages.label;
     button.setAttribute('aria-label', button.textContent);
-    button.disabled = !!button.dataset.copying || (button === scriptCopy && !['example', 'ready'].includes(plan.state));
+    button.disabled = !!button.dataset.invalid || !!button.dataset.copying || (button === scriptCopy && !['example', 'ready'].includes(plan.state));
   }
   function oldCopyMessage() {
     return plan.state === 'ready' ? 'An earlier script was copied. Copy the current script to use the latest values.' :
@@ -117,7 +135,7 @@
       const revision = plan.revision;
       const text = source.textContent;
       const isScript = button === scriptCopy;
-      const changed = () => isScript && revision !== plan.revision;
+      const changed = () => source.textContent !== text || (isScript && revision !== plan.revision);
       let timeout;
       button.dataset.copying = 'true'; button.setAttribute('aria-busy', 'true'); refreshCopy(button);
       status.textContent = messages.pending;
@@ -127,10 +145,10 @@
           navigator.clipboard.writeText(text),
           new Promise((_, reject) => {timeout = setTimeout(() => reject(new Error('Clipboard timeout')), 8000);})
         ]);
-        status.textContent = changed() ? oldCopyMessage() : messages.copied;
+        status.textContent = changed() ? (isScript ? oldCopyMessage() : 'An earlier command was copied. Copy the current version before running.') : messages.copied;
       } catch (_) {
         if (changed()) {
-          status.textContent = plan.state === 'ready' ? 'Settings changed during copying. Copy the current script.' :
+          status.textContent = !isScript ? 'Settings changed while copying. Copy the updated command.' : plan.state === 'ready' ? 'Settings changed during copying. Copy the current script.' :
             'Settings changed during copying. Create a new script before copying.';
         } else {
           let selected = false;
@@ -140,7 +158,7 @@
               const range = document.createRange(); range.selectNodeContents(source);
               selection.removeAllRanges(); selection.addRange(range); selected = true;
             }
-          } catch (_) { /* Keep the manual-copy recovery available. */ }
+          } catch (_) {  }
           status.textContent = selected ? messages.selected : messages.manual;
           if (!selected) source.closest('pre').focus();
         }
@@ -149,24 +167,172 @@
       }
     });
   });
+  const files = document.getElementById('file-check');
+  if (files) {
+    const pairs = document.getElementById('file-pairs');
+    const folder = document.getElementById('output-review');
+    const reference = document.getElementById('files-reference');
+    const exact = document.getElementById('exact-check');
+    const box = document.getElementById('file-command');
+    const button = box.querySelector('[data-copy]');
+    const error = document.getElementById('file-error');
+    const code = box.querySelector('code');
+    const policy = document.getElementById('check-policy');
+    const update = () => {
+      const data = Array.from(pairs.querySelectorAll('fieldset'), (row, index) => {
+        row.querySelector('legend').textContent = 'File pair ' + (index + 1);
+        const remove = row.querySelector('button');
+        remove.hidden = pairs.childElementCount === 1;
+        remove.setAttribute('aria-label', 'Remove pair ' + (index + 1));
+        return Array.from(row.querySelectorAll('input'), field => field.value);
+      });
+      const cram = data.some(pair => pair.some(value => /\.cram$/i.test(value)));
+      document.getElementById('reference-field').hidden = !cram || exact.checked;
+      policy.textContent = exact.checked ?
+        'Every byte must match, including compression and metadata.' :
+        'Use the rules for each file type. For example, BAM records are compared in order, and comments in Picard metrics are ignored.';
+      box.querySelector('.copy-status').textContent = '';
+      try {
+        code.textContent = buildFileCheck({pairs: data, folder: folder.value, exact: exact.checked, reference: reference.value});
+        error.textContent = '';
+        box.hidden = false;
+        delete button.dataset.invalid;
+      } catch (issue) {
+        code.textContent = '';
+        box.hidden = true;
+        button.dataset.invalid = 'true';
+        error.textContent = issue.message;
+      }
+      refreshCopy(button);
+    };
+    const addPair = (left = '', right = '') => {
+      const row = document.createElement('fieldset');
+      row.append(document.createElement('legend'));
+      const fields = ['Candidate output', 'Original output'].map((prompt, index) => {
+        const label = document.createElement('label');
+        label.textContent = prompt;
+        const field = document.createElement('input');
+        field.autocomplete = 'off';
+        field.spellcheck = false;
+        field.autocapitalize = 'off';
+        field.value = index ? right : left;
+        field.placeholder = index ? 'original.metrics.txt' : 'new.metrics.txt';
+        label.append(field);
+        row.append(label);
+        return field;
+      });
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Remove';
+      remove.addEventListener('click', () => {
+        const next = row.nextElementSibling || row.previousElementSibling;
+        row.remove();
+        update();
+        next.querySelector('input').focus();
+      });
+      row.append(remove);
+      pairs.append(row);
+      update();
+      if (!left) fields[0].focus();
+    };
+    files.addEventListener('input', update);
+    document.getElementById('add-pair').addEventListener('click', () => addPair());
+    addPair('new.bam', 'original.bam');
+    files.hidden = false;
+  }
+  const specimen = document.querySelector('[data-specimen]');
+  if (specimen) {
+    const group = specimen.querySelector('.switcher');
+    const buttons = Array.from(group.querySelectorAll('button'));
+    const note = specimen.querySelector('.specimen-detail');
+    const matchMessage = note.textContent;
+    group.hidden = false;
+    for (const button of buttons) {
+      button.addEventListener('click', () => {
+        const mismatch = button.dataset.verdict === 'diff';
+        buttons.forEach(other => other.setAttribute('aria-pressed', String(button === other)));
+        specimen.classList.toggle('diff', mismatch);
+        specimen.querySelector('.verdict-icon').textContent = mismatch ? '!' : '✓';
+        document.getElementById('specimen-outcome').textContent = mismatch ? 'Flag differs at record 2' : 'All three flags match';
+        document.getElementById('demo-flag').textContent = mismatch ? '0' : '1024';
+        note.textContent = mismatch ?
+          'Illustration with one flag changed. The second read lost its duplicate flag. Verification would exit 1 and point to record 2 in private.json.' :
+          matchMessage;
+      });
+    }
+  }
+  const lookup = document.getElementById('command-lookup');
+  if (lookup) {
+    const messages = {
+      'partial-native': 'Runs in Rust for supported options. Check the limits before switching.',
+      'native': 'Runs in Rust. Review the documented options and output checks.',
+      'fallback-only': 'Requires upstream Picard and Java. This command has no native speedup.',
+      'utility': 'A Turbo Picard utility. This is separate from the Picard command set.'
+    };
+    const link = document.getElementById('lookup-jump');
+    const verdict = document.getElementById('lookup-verdict');
+    const update = () => {
+      const selected = lookup.selectedOptions[0];
+      const kind = selected.dataset.kind;
+      link.hash = selected.value;
+      link.setAttribute('aria-label', 'View scope for ' + selected.value);
+      verdict.textContent = messages[kind];
+      verdict.dataset.kind = kind;
+    };
+    lookup.closest('.lookup-control').hidden = false;
+    lookup.addEventListener('change', update);
+    update();
+  }
   const search = document.getElementById('command-search');
   if (search) {
     const filter = document.getElementById('command-filter');
     const rows = Array.from(document.querySelectorAll('[data-command]'));
     const number = new Intl.NumberFormat(document.documentElement.lang || 'en');
+    const names = new Map(rows.map(row => [row.dataset.command.toLowerCase(), row]));
+    const indexed = rows.map(row => ({row, text: row.textContent.toLowerCase()}));
     const apply = () => {
-      const q = search.value.trim().toLowerCase(); let count = 0;
-      rows.forEach(row => {
-        const state = row.dataset.status;
-        const matches = (!q || row.textContent.toLowerCase().includes(q)) &&
-          (filter.value === 'all' || (filter.value === 'accelerated' ? state !== 'fallback-only' : state === filter.value));
-        row.hidden = !matches; if (matches) count++;
-      });
+      const q = search.value.trim().toLowerCase();
+      const exact = names.get(q);
+      let count = 0;
+      for (const {row, text} of indexed) {
+        const kind = row.dataset.kind;
+        const showKind = filter.value === 'all' || (filter.value === 'accelerated' ?
+          row.dataset.status !== 'fallback-only' : filter.value === 'workload' ?
+          ['native', 'partial-native'].includes(kind) : kind === filter.value);
+        const matches = showKind && (exact ? exact === row : text.includes(q));
+        row.hidden = !matches;
+        if (matches) count++;
+      }
       document.getElementById('catalogue-count').textContent =
-        `${number.format(count)} of ${number.format(rows.length)} entries shown. Includes inspection utilities.`;
+        number.format(count) + ' of ' + number.format(rows.length) + ' entries shown.' +
+        (exact && count ? ' Exact command match.' : '');
       document.getElementById('no-commands').hidden = count !== 0;
     };
-    search.addEventListener('input', apply); filter.addEventListener('change', apply); apply();
+    const focusHash = () => {
+      const row = names.get(window.location.hash.slice(1).toLowerCase());
+      if (!row) return false;
+      filter.value = 'all';
+      search.value = row.dataset.command;
+      row.querySelector('details').open = true;
+      apply();
+      return true;
+    };
+    const reset = () => {
+      filter.value = 'all';
+      search.value = '';
+      if (window.location.hash && window.history.replaceState) {
+        window.history.replaceState(null, '', window.location.pathname);
+      }
+      apply();
+      search.focus();
+    };
+    const clear = document.getElementById('clear-filters');
+    clear.hidden = false;
+    clear.addEventListener('click', reset);
+    search.addEventListener('input', apply);
+    filter.addEventListener('change', apply);
+    window.addEventListener('hashchange', focusHash);
+    if (!focusHash()) apply();
   }
   if (form) {
     const button = document.getElementById('generate-trial'); button.disabled = false;
@@ -198,7 +364,7 @@
       scriptSource.closest('.codebox').querySelector('.copy-status').textContent = '';
       setState('stale', 'The script below uses earlier values. Create a new script before copying.');
     };
-    // Keep paths in this page only, including when Enter is pressed in a field.
+
     form.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.isComposing && event.target.tagName === 'INPUT') {event.preventDefault(); button.click();}
     });
