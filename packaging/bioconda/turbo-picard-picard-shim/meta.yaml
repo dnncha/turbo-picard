@@ -7,7 +7,7 @@ package:
 
 source:
   url: https://github.com/dnncha/turbo-picard/archive/refs/tags/v0.1.24.tar.gz
-  sha256: <github-v0.1.24-source-archive-sha256>
+  sha256: eaf5531346ef493b0d505cab856eb40c727c0bb3355a7566c13464a5ab66a35d
 build:
   number: 0
   skip: true  # [win]
