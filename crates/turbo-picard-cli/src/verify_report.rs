@@ -14,7 +14,7 @@ struct Row {
 }
 
 struct Run {
-    label: &'static str,
+    label: String,
     exit: i64,
     ms: u64,
 }
@@ -131,9 +131,25 @@ impl PublicReport {
             (true, _) => {
                 "The built-in check failed. Run turbo-picard doctor and review the private diagnostics."
             }
+            (false, "incomplete") if report["reason"] == "version_mismatch" => {
+                "The reference version could not be confirmed. Neither workload ran."
+            }
+            (false, "incomplete") if report["reason"] == "self_reference" => {
+                "Choose an independent Picard installation. Neither workload ran."
+            }
             _ => guidance,
         };
-        let runs = [("turbo", "Turbo Picard"), ("picard", "Upstream Picard")]
+        let reference = report["picard_version"]
+            .as_str()
+            .filter(|v| {
+                crate::mcp_verify::release_number(v)
+                    && report["expected_picard_version"].as_str() == Some(*v)
+            })
+            .map_or_else(
+                || "Reference (version unchecked)".to_owned(),
+                |v| format!("Picard {v} (reported)"),
+            );
+        let runs = [("turbo", "Turbo Picard".to_owned()), ("picard", reference)]
             .into_iter()
             .filter_map(|(key, label)| {
                 Some(Run {
@@ -339,6 +355,7 @@ mod tests {
     fn public_formats_never_render_untrusted_strings() {
         let canary = "SENSITIVE_NAME<&>731";
         let report = json!({
+            "picard":{"exit_code":0, "wall_ms":1}, "picard_version":canary, "expected_picard_version":canary,
             "verdict":canary,"command":canary,"turbo":{"stderr_tail":canary,"wall_ms":canary},
             "outputs":[{"path":canary,"kind":canary,"detail":canary,"records_compared":canary,"matched":false}]
         });

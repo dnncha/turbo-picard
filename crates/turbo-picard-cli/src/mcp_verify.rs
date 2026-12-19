@@ -24,7 +24,8 @@ pub(crate) fn verify_tool(arguments: &Map<String, Value>) -> Result<(Value, bool
             env::current_dir().map_err(|error| format!("cannot read working directory: {error}"))?
         }
     };
-    run_verify_report(&command, &args, &cwd)
+    let expected = string_field(arguments, "expected_picard_version")?;
+    run_verify_report(&command, &args, &cwd, expected.as_deref())
 }
 
 fn native_command() -> Result<Command, String> {
@@ -86,11 +87,68 @@ pub(crate) fn run_demo() -> Result<Value, CommandError> {
     Ok(complete_report(report, comparisons))
 }
 
+pub(crate) fn release_number(s: &str) -> bool {
+    s.split('.').count() == 3
+        && s.split('.')
+            .all(|part| (1..=4).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn reported_version(stdout: &str, stderr: &str) -> Option<String> {
+    let mut versions = stdout
+        .lines()
+        .chain(stderr.lines())
+        .filter_map(|line| line.trim().strip_prefix("Version:").map(str::trim))
+        .filter(|value| release_number(value));
+    let version = versions.next()?;
+    versions.all(|v| v == version).then(|| version.to_owned())
+}
+
+fn reference_command(parts: &[String]) -> Result<Command, String> {
+    let (binary, args) = parts
+        .split_first()
+        .ok_or("missing upstream Picard command")?;
+    let mut java = Command::new(binary);
+    java.args(args)
+        .env_remove("TURBO_PICARD_FALLBACK_COMMAND")
+        .env(
+            "JDK_JAVA_OPTIONS",
+            crate::jvm_options_with_logs_on_stderr(env::var("JDK_JAVA_OPTIONS").ok().as_deref()),
+        );
+    Ok(java)
+}
+
+fn check_version(parts: &[String], command: &str, cwd: &Path) -> Result<Option<String>, String> {
+    let result = run_captured(
+        reference_command(parts)?,
+        &[command.to_string(), "--version".to_string()],
+        cwd,
+        "Picard version check",
+        true,
+    )?;
+    if !matches!(result.exit_code, 0 | 1) {
+        return Ok(None);
+    }
+    let mut stdout = Vec::new();
+    if let Some(file) = result.stdout {
+        file.take(OUTPUT_TAIL_BYTES as u64)
+            .read_to_end(&mut stdout)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(reported_version(
+        &String::from_utf8_lossy(&stdout),
+        &result.stderr_tail,
+    ))
+}
+
 pub(crate) fn run_verify_report(
     command: &str,
     args: &[String],
     cwd: &Path,
+    expected_picard: Option<&str>,
 ) -> Result<(Value, bool), CommandError> {
+    if expected_picard.is_some_and(|v| !release_number(v)) {
+        return Err("expected Picard version must have the form X.Y.Z".into());
+    }
     if REPORT_SUBCOMMANDS.contains(&command) {
         return Err(format!("{command} is a report; call its own tool instead of verify").into());
     }
@@ -125,6 +183,18 @@ pub(crate) fn run_verify_report(
         return Ok((report, true));
     };
 
+    let parts = crate::split_fallback_command(&upstream)?;
+    if let (Ok(current), Some(reference)) =
+        (env::current_exe(), crate::fallback_executable(&upstream))
+        && hts_io::same_path(&current, &reference)
+    {
+        report["verdict"] = json!("incomplete");
+        report["reason"] = json!("self_reference");
+        report["error"] = json!(
+            "The comparison program is this Turbo Picard executable. Configure a separate upstream Picard installation."
+        );
+        return Ok((report, true));
+    }
     let tempdir = tempfile::tempdir()
         .map_err(|error| format!("failed to create verification directory: {error}"))?;
     let root = tempdir
@@ -140,6 +210,21 @@ pub(crate) fn run_verify_report(
             .is_some_and(|(key, _)| agent_contract::is_output_argument(command, key))
     });
 
+    if let Some(expected) = expected_picard {
+        report["expected_picard_version"] = json!(expected);
+        let observed = check_version(&parts, command, cwd)?;
+        report["picard_version"] = json!(observed);
+        if observed.as_deref() != Some(expected) {
+            report["verdict"] = json!("incomplete");
+            report["reason"] = json!("version_mismatch");
+            report["error"] = json!(format!(
+                "Expected Picard {expected}. The reference reported {}. Neither workload ran.",
+                observed.as_deref().unwrap_or("no recognizable version")
+            ));
+            return Ok((report, true));
+        }
+    }
+
     let native = native_command()?;
     let turbo = run_captured(native, &turbo_args, cwd, "turbo-picard", stdout_only)?;
     report["turbo"] = turbo.summary();
@@ -149,14 +234,7 @@ pub(crate) fn run_verify_report(
         return Ok((report, true));
     }
 
-    let mut parts = crate::split_fallback_command(&upstream)?.into_iter();
-    let mut java = Command::new(parts.next().ok_or("missing upstream Picard command")?);
-    java.args(parts)
-        .env_remove("TURBO_PICARD_FALLBACK_COMMAND")
-        .env(
-            "JDK_JAVA_OPTIONS",
-            crate::jvm_options_with_logs_on_stderr(env::var("JDK_JAVA_OPTIONS").ok().as_deref()),
-        );
+    let java = reference_command(&parts)?;
     let picard = run_captured(java, &picard_args, cwd, "upstream Picard", stdout_only)?;
     report["picard"] = picard.summary();
     if picard.exit_code != 0 {
@@ -936,6 +1014,17 @@ pub(crate) fn format_verify_human(report: &Value) -> String {
     if report["mode"] == "demo" {
         lines.push(
             "Built-in example · Native MarkDuplicates vs bundled Picard 3.4.0 results".to_string(),
+        );
+    }
+    if report["mode"] == "run" && report["expected_picard_version"].is_string() {
+        lines.push(format!(
+            "picard_version={}",
+            report["picard_version"].as_str().unwrap_or("unconfirmed")
+        ));
+    } else if report["picard"]["exit_code"].is_i64() {
+        lines.push(
+            "Reference version was not checked. Use --expect-picard X.Y.Z to require it."
+                .to_string(),
         );
     }
     if let Some(reason) = report["error"].as_str() {

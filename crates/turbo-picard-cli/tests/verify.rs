@@ -178,6 +178,65 @@ mod verification {
 
     #[cfg(unix)]
     #[test]
+    fn pin_reference_before_either_workload_and_reject_self_comparison() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let binary = assert_cmd::cargo::cargo_bin!("turbo-picard");
+        let script = cwd.join("reference");
+        fs::write(&script, format!(
+            "#!/bin/sh\nif [ \"$2\" = --version ]; then echo 'Version:3.4.0' >&2; exit 1; fi\ntouch launched\nexec \"{}\" \"$@\"\n", binary.display()
+        )).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/markduplicates/basic/input.sam"),
+            cwd.join("in.sam"),
+        )
+        .unwrap();
+        let run = |program: &Path, version: &str| {
+            cli(cwd)
+                .env("TURBO_PICARD_FALLBACK_COMMAND", program)
+                .args([
+                    "verify",
+                    "--json",
+                    "--expect-picard",
+                    version,
+                    "--report-dir",
+                    version,
+                    "SortSam",
+                    "I=in.sam",
+                    "O=out.sam",
+                    "SO=coordinate",
+                ])
+                .output()
+                .unwrap()
+        };
+        let alias = cwd.join("alias");
+        symlink(binary, &alias).unwrap();
+        let self_run = run(&alias, "3.3.0");
+        assert_eq!(self_run.status.code(), Some(2), "{self_run:?}");
+        assert_eq!(report(&self_run)["reason"], "self_reference");
+        let mismatch = run(&script, "3.5.0");
+        assert_eq!(mismatch.status.code(), Some(2), "{mismatch:?}");
+        let json = report(&mismatch);
+        assert_eq!(json["picard_version"], "3.4.0");
+        assert_eq!(json["reason"], "version_mismatch");
+        assert!(json.get("turbo").is_none() && !cwd.join("launched").exists());
+        let matched = run(&script, "3.4.0");
+        assert!(matched.status.success(), "{matched:?}");
+        assert!(
+            fs::read_to_string(cwd.join("3.4.0/report.html"))
+                .unwrap()
+                .contains("Picard 3.4.0 (reported)")
+        );
+        assert!(!cwd.join("out.sam").exists());
+        verify(cwd, &["--expect-picard", "3.4.0", "--demo"], 2);
+        verify(cwd, &["--expect-picard", "latest", "SortSam"], 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn implicit_outputs_never_touch_existing_files_and_failed_native_runs_skip_upstream() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();

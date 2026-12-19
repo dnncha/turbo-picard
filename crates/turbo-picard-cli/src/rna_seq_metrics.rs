@@ -3,7 +3,6 @@ use super::{
     CommandError, PicardArgs, bgzf_threads_for, format_float, has_sam_extension,
     open_bam_reader_for_args, optional_bool, optional_f64, optional_scalar, optional_u32,
     reject_unsupported_compression_level, required_scalar_for, unsupported,
-    write_summary_chart_pdf,
 };
 use flate2::read::GzDecoder;
 use rust_htslib::bam::record::{Aux, Cigar, CigarStringView};
@@ -102,9 +101,9 @@ enum LocusFn {
 
 #[derive(Clone, Copy, Debug)]
 struct Exon {
-    start: i64,     // 1-based inclusive
-    end: i64,       // 1-based inclusive
-    tx_offset: u32, // 0-based offset in concatenated transcript sequence
+    start: i64,
+    end: i64,
+    tx_offset: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -515,7 +514,6 @@ fn picard_median(values: &mut [f64]) -> f64 {
 #[derive(Clone, Debug)]
 struct LevelDistributor {
     has_ribo: bool,
-    // Preserve Picard LinkedHashMap insertion order cleanly with key -> index
     order: Vec<Option<String>>,
     indices: FxHashMap<Option<String>, usize>,
     units: Vec<UnitAccumulator>,
@@ -624,7 +622,6 @@ impl LevelDistributor {
         if let Some(&idx) = self.indices.get(&Some(lookup_key.to_string())) {
             return &mut self.units[idx];
         }
-        // Only creates "unknown" (or unmapped key) dynamically when hit
         let owned_key = lookup_key.to_string();
         let unit = match level {
             AccumulationLevel::Sample => {
@@ -713,7 +710,7 @@ struct RnaSeqConfig {
 
 struct ReadClassification {
     read_len: u64,
-    is_pf_counted: bool, // !secondary (QCFAIL already filtered before)
+    is_pf_counted: bool,
     ignored_mapped: bool,
     aligned_bases: u64,
     ribosomal_only: bool,
@@ -721,7 +718,7 @@ struct ReadClassification {
     utr_bases: u64,
     intronic_bases: u64,
     intergenic_bases: u64,
-    strand_vote: Option<bool>, // Some(true) = correct, Some(false) = incorrect
+    strand_vote: Option<bool>,
     transcript_strand: Option<TranscriptStrandVote>,
 }
 
@@ -866,10 +863,10 @@ pub(crate) fn run_collectrnaseqmetrics(args: &[String]) -> Result<(), CommandErr
     }
 
     let text = format_metrics_output(&finished_units);
-    fs::write(&config.output, text).map_err(|error| error.to_string())?;
+    fs::write(&config.output, &text).map_err(|error| error.to_string())?;
 
     if let Some(chart_path) = &config.chart_output {
-        write_summary_chart_pdf(chart_path, "CollectRnaSeqMetrics")?;
+        super::Chart::Rna.write(chart_path, &text)?;
     }
 
     Ok(())
@@ -1071,7 +1068,6 @@ fn process_record(
 }
 
 fn add_tx_coverage(tx: &Transcript, cov: &mut [u32], b_start: i64, b_end: i64) {
-    // Matches Picard Gene$Transcript.addCoverageCounts: loops strict `< b_end`.
     let limit = b_end - 1;
     if b_start > limit {
         return;
@@ -1409,18 +1405,14 @@ fn assign_locus_function_for_transcript(
             continue;
         }
 
-        // Non-coding transcripts have coding_start > coding_end, or all positions outside [coding_start, coding_end].
         let code_s = ex_s.max(tx.coding_start);
         let code_e = ex_e.min(tx.coding_end);
 
         if code_s <= code_e {
-            // Left UTR portion: ex_s .. code_s - 1
             if ex_s < code_s {
                 mark_locus_range(b_start, ex_s, code_s - 1, LocusFn::Utr, locus_fns);
             }
-            // Coding portion: code_s .. code_e
             mark_locus_range(b_start, code_s, code_e, LocusFn::Coding, locus_fns);
-            // Right UTR portion: code_e + 1 .. ex_e
             if code_e < ex_e {
                 mark_locus_range(b_start, code_e + 1, ex_e, LocusFn::Utr, locus_fns);
             }
@@ -1519,7 +1511,6 @@ fn load_ref_flat(path: &str) -> Result<GeneAnnotation, CommandError> {
     }
 
     let reader = open_maybe_gz(path)?;
-    // Picard groups rows by (gene_name, chrom, strand) in deterministic order.
     let mut gene_groups: BTreeMap<(String, String, bool), GeneGroup> = BTreeMap::new();
     let mut raw_transcripts: Vec<Transcript> = Vec::new();
 

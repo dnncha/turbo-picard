@@ -115,8 +115,12 @@ PYTEST
 prefix="${TURBO_PICARD_CONDA_PREFIX:-${MAMBA_ROOT_PREFIX:-}/envs/turbo-picard-ci}"
 if [[ -n "${TURBO_PICARD_CONDA_PREFIX:-}" || -d "$prefix" ]]; then
   runner="$(command -v micromamba || command -v mamba)"
+  version_args=()
+  if [[ -n "${TURBO_PICARD_PICARD_VERSION:-}" ]]; then
+    version_args=(--expect-picard "$TURBO_PICARD_PICARD_VERSION")
+  fi
   TURBO_PICARD_FALLBACK_COMMAND="\"$runner\" run -p \"$prefix\" picard" \
-    "$turbo_bin" verify --json --report-dir "$work_dir/live" SortSam \
+    "$turbo_bin" verify --json "${version_args[@]}" --report-dir "$work_dir/live" SortSam \
     I="$work_dir/secret_input_sample.sam" O="$work_dir/should_not_exist.sam" \
     SORT_ORDER=queryname VALIDATION_STRINGENCY=SILENT QUIET=true > "$work_dir/live.json" || {
       cat "$work_dir/live.json" >&2

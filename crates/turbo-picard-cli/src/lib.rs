@@ -2,7 +2,9 @@
 
 mod agent_contract;
 mod bam_parallel;
+mod charts;
 mod cmm_pipeline;
+use charts::Chart;
 mod command_catalog;
 mod command_error;
 mod mcp;
@@ -451,6 +453,7 @@ no Java. A pass covers only the checks and outputs listed in the report.
 
 Options (before <PicardCommand>):
   --demo                   Run a built-in MarkDuplicates check without Java
+  --expect-picard X.Y.Z    Check the reference version before running either workload
   --files LEFT RIGHT       Compare an existing pair. Repeat for sidecars.
   --bytewise               Require identical bytes for every --files pair
   --reference FASTA        Reference for existing CRAM files
@@ -772,6 +775,7 @@ enum VerifyInput {
     Execute {
         command: String,
         args: Vec<String>,
+        expected_picard: Option<String>,
     },
     Files {
         pairs: Vec<(String, String)>,
@@ -794,6 +798,7 @@ fn parse_verify_args(args: &[String]) -> Result<VerifyInvocation, CommandError> 
     let mut report_dir = None;
     let mut reference = None;
     let mut bytewise = false;
+    let mut expected_picard = None;
     let mut demo = false;
     let mut pairs = Vec::new();
     let mut iter = args.iter().map(String::as_str);
@@ -810,6 +815,16 @@ fn parse_verify_args(args: &[String]) -> Result<VerifyInvocation, CommandError> 
                     return Err("provide --demo only once".into());
                 }
                 demo = true;
+                continue;
+            }
+            "--expect-picard" => {
+                let version = value()?;
+                if !mcp_verify::release_number(version) {
+                    return Err("give --expect-picard a release number such as 3.4.0".into());
+                }
+                if expected_picard.replace(version.to_string()).is_some() {
+                    return Err("provide --expect-picard only once".into());
+                }
                 continue;
             }
             "--files" => {
@@ -853,6 +868,7 @@ fn parse_verify_args(args: &[String]) -> Result<VerifyInvocation, CommandError> 
                     input: VerifyInput::Execute {
                         command: command.to_string(),
                         args: iter.map(str::to_string).collect(),
+                        expected_picard,
                     },
                     report_dir,
                 });
@@ -875,6 +891,9 @@ fn parse_verify_args(args: &[String]) -> Result<VerifyInvocation, CommandError> 
                 "choose one stdout format or use --report-dir to save multiple formats".into(),
             );
         }
+    }
+    if expected_picard.is_some() {
+        return Err("--expect-picard requires a Picard command".into());
     }
     if demo {
         if bytewise || reference.is_some() || !pairs.is_empty() {
@@ -915,10 +934,14 @@ fn run_verify(
     }
     let report = match input {
         VerifyInput::Demo => mcp_verify::run_demo()?,
-        VerifyInput::Execute { command, args } => {
+        VerifyInput::Execute {
+            command,
+            args,
+            expected_picard,
+        } => {
             let cwd = env::current_dir()
                 .map_err(|error| format!("cannot read working directory: {error}"))?;
-            mcp_verify::run_verify_report(command, args, &cwd)?.0
+            mcp_verify::run_verify_report(command, args, &cwd, expected_picard.as_deref())?.0
         }
         VerifyInput::Files {
             pairs,
@@ -1030,18 +1053,18 @@ fn fallback_readiness() -> FallbackReadiness {
 }
 
 pub(crate) fn fallback_program_available(command: &str) -> bool {
-    let Ok(parts) = split_fallback_command(command) else {
-        return false;
-    };
-    let Some(program) = parts.first().map(Path::new) else {
-        return false;
-    };
+    fallback_executable(command).is_some()
+}
+
+pub(crate) fn fallback_executable(command: &str) -> Option<std::path::PathBuf> {
+    let parts = split_fallback_command(command).ok()?;
+    let program = Path::new(parts.first()?);
     if program.components().count() > 1 {
-        return is_executable_file(program);
+        return is_executable_file(program).then(|| program.to_owned());
     }
-    env::var_os("PATH").is_some_and(|paths| {
-        env::split_paths(&paths).any(|dir| is_executable_file(&dir.join(program)))
-    })
+    env::split_paths(&env::var_os("PATH")?)
+        .map(|dir| dir.join(program))
+        .find(|path| is_executable_file(path))
 }
 
 pub(crate) fn fallback_install_hint() -> String {
@@ -3685,6 +3708,10 @@ fn append_read_group_replaced_sam_line(output: &mut Vec<u8>, line: &[u8], read_g
 }
 
 fn run_collectalignmentsummarymetrics(args: &[String]) -> Result<(), CommandError> {
+    collect_alignment_with_chart(args, None)
+}
+
+fn collect_alignment_with_chart(args: &[String], chart: Option<&str>) -> Result<(), CommandError> {
     let args = normalize_picard_args_for_command("CollectAlignmentSummaryMetrics", args)
         .map_err(|error| error.to_string())?;
     reject_unsupported_collectalignment_args(&args)?;
@@ -3696,7 +3723,7 @@ fn run_collectalignmentsummarymetrics(args: &[String]) -> Result<(), CommandErro
 
     if has_sam_extension(&input) {
         let metrics = collect_alignment_sam_text(&input, stop_after, accumulation)?;
-        return Ok(fs::write(output, metrics.to_picard_text()).map_err(|error| error.to_string())?);
+        return Ok(Chart::Length.write_metrics(&output, &metrics.to_picard_text(), chart)?);
     }
 
     let workers = bam_parallel::parallel_workers();
@@ -3776,9 +3803,7 @@ fn run_collectalignmentsummarymetrics(args: &[String]) -> Result<(), CommandErro
             |(acc_metrics, _), (part_metrics, _)| acc_metrics.merge_from(part_metrics),
         )? {
             metrics.finalize();
-            return Ok(
-                fs::write(output, metrics.to_picard_text()).map_err(|error| error.to_string())?
-            );
+            return Ok(Chart::Length.write_metrics(&output, &metrics.to_picard_text(), chart)?);
         }
     }
 
@@ -3822,7 +3847,7 @@ fn run_collectalignmentsummarymetrics(args: &[String]) -> Result<(), CommandErro
     }
     metrics.finalize();
 
-    Ok(fs::write(output, metrics.to_picard_text()).map_err(|error| error.to_string())?)
+    Ok(Chart::Length.write_metrics(&output, &metrics.to_picard_text(), chart)?)
 }
 
 fn run_collectqualityyieldmetrics(args: &[String]) -> Result<(), CommandError> {
@@ -3909,11 +3934,10 @@ fn run_collectinsertsizemetrics(args: &[String]) -> Result<(), CommandError> {
     if has_sam_extension(&input) {
         let metrics =
             collect_insert_size_sam_text(&input, include_duplicates, stop_after, accumulation)?;
-        fs::write(output, metrics.to_picard_text(minimum_pct, deviations))
-            .map_err(|error| error.to_string())?;
-        return Ok(write_summary_chart_pdf(
-            &histogram,
-            "CollectInsertSizeMetrics",
+        return Ok(Chart::Insert.write_metrics(
+            &output,
+            &metrics.to_picard_text(minimum_pct, deviations),
+            Some(&histogram),
         )?);
     }
 
@@ -3947,11 +3971,10 @@ fn run_collectinsertsizemetrics(args: &[String]) -> Result<(), CommandError> {
             InsertSizeCollection::merge_from,
         )? {
             metrics.finalize();
-            fs::write(output, metrics.to_picard_text(minimum_pct, deviations))
-                .map_err(|error| error.to_string())?;
-            return Ok(write_summary_chart_pdf(
-                &histogram,
-                "CollectInsertSizeMetrics",
+            return Ok(Chart::Insert.write_metrics(
+                &output,
+                &metrics.to_picard_text(minimum_pct, deviations),
+                Some(&histogram),
             )?);
         }
     }
@@ -3980,11 +4003,10 @@ fn run_collectinsertsizemetrics(args: &[String]) -> Result<(), CommandError> {
     }
     metrics.finalize();
 
-    fs::write(output, metrics.to_picard_text(minimum_pct, deviations))
-        .map_err(|error| error.to_string())?;
-    Ok(write_summary_chart_pdf(
-        &histogram,
-        "CollectInsertSizeMetrics",
+    Ok(Chart::Insert.write_metrics(
+        &output,
+        &metrics.to_picard_text(minimum_pct, deviations),
+        Some(&histogram),
     )?)
 }
 
@@ -4041,11 +4063,7 @@ fn run_collectbasedistributionbycycle(args: &[String]) -> Result<(), CommandErro
         metrics
     };
 
-    fs::write(output, metrics.to_picard_text()).map_err(|error| error.to_string())?;
-    Ok(write_summary_chart_pdf(
-        &chart,
-        "CollectBaseDistributionByCycle",
-    )?)
+    Ok(Chart::Bases.write_metrics(&output, &metrics.to_picard_text(), Some(&chart))?)
 }
 
 fn run_collectgcbiasmetrics(args: &[String]) -> Result<(), CommandError> {
@@ -4067,17 +4085,14 @@ fn run_collectgcbiasmetrics(args: &[String]) -> Result<(), CommandError> {
         let mut metrics =
             GcBiasMetricsSummary::new(&reference, window_size, also_ignore_duplicates)?;
         collect_gc_bias_sam_text(&input, &mut metrics, window_size, stop_after)?;
-        fs::write(
-            output,
-            metrics.detail_text(window_size, minimum_genome_fraction),
-        )
-        .map_err(|error| error.to_string())?;
+        let detail = metrics.detail_text(window_size, minimum_genome_fraction);
+        fs::write(output, &detail).map_err(|error| error.to_string())?;
         fs::write(
             summary_output,
             metrics.summary_text(window_size, minimum_genome_fraction),
         )
         .map_err(|error| error.to_string())?;
-        return Ok(write_summary_chart_pdf(&chart, "CollectGcBiasMetrics")?);
+        return Ok(Chart::Gc.write(&chart, &detail)?);
     }
 
     let workers = bam_parallel::parallel_workers();
@@ -4129,17 +4144,14 @@ fn run_collectgcbiasmetrics(args: &[String]) -> Result<(), CommandError> {
             |_, _| Ok(()),
             |acc, part| acc.merge_from(&part),
         )? {
-            fs::write(
-                output,
-                metrics.detail_text(window_size, minimum_genome_fraction),
-            )
-            .map_err(|error| error.to_string())?;
+            let detail = metrics.detail_text(window_size, minimum_genome_fraction);
+            fs::write(output, &detail).map_err(|error| error.to_string())?;
             fs::write(
                 summary_output,
                 metrics.summary_text(window_size, minimum_genome_fraction),
             )
             .map_err(|error| error.to_string())?;
-            return Ok(write_summary_chart_pdf(&chart, "CollectGcBiasMetrics")?);
+            return Ok(Chart::Gc.write(&chart, &detail)?);
         }
     }
 
@@ -4162,17 +4174,14 @@ fn run_collectgcbiasmetrics(args: &[String]) -> Result<(), CommandError> {
         }
     }
 
-    fs::write(
-        output,
-        metrics.detail_text(window_size, minimum_genome_fraction),
-    )
-    .map_err(|error| error.to_string())?;
+    let detail = metrics.detail_text(window_size, minimum_genome_fraction);
+    fs::write(output, &detail).map_err(|error| error.to_string())?;
     fs::write(
         summary_output,
         metrics.summary_text(window_size, minimum_genome_fraction),
     )
     .map_err(|error| error.to_string())?;
-    Ok(write_summary_chart_pdf(&chart, "CollectGcBiasMetrics")?)
+    Ok(Chart::Gc.write(&chart, &detail)?)
 }
 
 fn run_collecthsmetrics(args: &[String]) -> Result<(), CommandError> {
@@ -5611,10 +5620,10 @@ fn run_collectmultiplemetrics_single_pass_with_config(
 
     if let Some((mut metrics, output_path)) = alignment {
         metrics.finalize();
-        fs::write(output_path, metrics.to_picard_text()).map_err(|error| error.to_string())?;
-        write_summary_chart_pdf(
-            &format!("{output}.read_length_histogram.pdf"),
-            "CollectAlignmentSummaryMetrics",
+        Chart::Length.write_metrics(
+            &output_path,
+            &metrics.to_picard_text(),
+            Some(&format!("{output}.read_length_histogram.pdf")),
         )?;
     }
     if let Some((
@@ -5627,21 +5636,20 @@ fn run_collectmultiplemetrics_single_pass_with_config(
     )) = insert_size
     {
         metrics.finalize();
-        fs::write(output_path, metrics.to_picard_text(minimum_pct, deviations))
-            .map_err(|error| error.to_string())?;
-        write_summary_chart_pdf(&chart_path, "CollectInsertSizeMetrics")?;
+        Chart::Insert.write_metrics(
+            &output_path,
+            &metrics.to_picard_text(minimum_pct, deviations),
+            Some(&chart_path),
+        )?;
     }
     if let Some((metrics, output_path, chart_path, ..)) = base_distribution {
-        fs::write(output_path, metrics.to_picard_text()).map_err(|error| error.to_string())?;
-        write_summary_chart_pdf(&chart_path, "CollectBaseDistributionByCycle")?;
+        Chart::Bases.write_metrics(&output_path, &metrics.to_picard_text(), Some(&chart_path))?;
     }
     if let Some((metrics, output_path, chart_path, ..)) = quality_distribution {
-        fs::write(output_path, metrics.to_picard_text()).map_err(|error| error.to_string())?;
-        write_summary_chart_pdf(&chart_path, "QualityScoreDistribution")?;
+        Chart::Quality.write_metrics(&output_path, &metrics.to_picard_text(), Some(&chart_path))?;
     }
     if let Some((metrics, output_path, chart_path, ..)) = mean_quality {
-        fs::write(output_path, metrics.to_picard_text()).map_err(|error| error.to_string())?;
-        write_summary_chart_pdf(&chart_path, "MeanQualityByCycle")?;
+        Chart::Cycle.write_metrics(&output_path, &metrics.to_picard_text(), Some(&chart_path))?;
     }
     if let Some((metrics, output_path, ..)) = quality_yield {
         fs::write(output_path, metrics.to_picard_text()).map_err(|error| error.to_string())?;
@@ -5656,17 +5664,14 @@ fn run_collectmultiplemetrics_single_pass_with_config(
         ..,
     )) = gc_bias
     {
-        fs::write(
-            detail_output,
-            metrics.detail_text(window_size, minimum_genome_fraction),
-        )
-        .map_err(|error| error.to_string())?;
+        let detail = metrics.detail_text(window_size, minimum_genome_fraction);
+        fs::write(detail_output, &detail).map_err(|error| error.to_string())?;
         fs::write(
             summary_output,
             metrics.summary_text(window_size, minimum_genome_fraction),
         )
         .map_err(|error| error.to_string())?;
-        write_summary_chart_pdf(&chart_path, "CollectGcBiasMetrics")?;
+        Chart::Gc.write(&chart_path, &detail)?;
     }
     if let Some((
         mut metrics,
@@ -5830,10 +5835,9 @@ fn run_collectmultiplemetrics(args: &[String]) -> Result<(), CommandError> {
                 ];
                 child_args.extend(accumulation_arg.clone());
                 child_args.extend(stop_after_arg.clone());
-                run_collectalignmentsummarymetrics(&child_args)?;
-                write_summary_chart_pdf(
-                    &format!("{output}.read_length_histogram.pdf"),
-                    "CollectAlignmentSummaryMetrics",
+                collect_alignment_with_chart(
+                    &child_args,
+                    Some(&format!("{output}.read_length_histogram.pdf")),
                 )?;
             }
             "CollectInsertSizeMetrics" => {
@@ -6375,8 +6379,7 @@ fn run_qualityscoredistribution(args: &[String]) -> Result<(), CommandError> {
         metrics
     };
 
-    fs::write(output, metrics.to_picard_text()).map_err(|error| error.to_string())?;
-    Ok(write_summary_chart_pdf(&chart, "QualityScoreDistribution")?)
+    Ok(Chart::Quality.write_metrics(&output, &metrics.to_picard_text(), Some(&chart))?)
 }
 
 fn run_meanqualitybycycle(args: &[String]) -> Result<(), CommandError> {
@@ -6432,8 +6435,7 @@ fn run_meanqualitybycycle(args: &[String]) -> Result<(), CommandError> {
         metrics
     };
 
-    fs::write(output, metrics.to_picard_text()).map_err(|error| error.to_string())?;
-    Ok(write_summary_chart_pdf(&chart, "MeanQualityByCycle")?)
+    Ok(Chart::Cycle.write_metrics(&output, &metrics.to_picard_text(), Some(&chart))?)
 }
 
 fn run_createsequencedictionary(args: &[String]) -> Result<(), CommandError> {
@@ -8846,55 +8848,6 @@ fn write_text_or_gzip(path: &str, text: &str) -> Result<(), String> {
     } else {
         fs::write(path, text).map_err(|error| error.to_string())
     }
-}
-
-fn write_summary_chart_pdf(path: &str, command: &str) -> Result<(), String> {
-    let title = format!("{command} summary chart");
-    let filename = Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("chart.pdf");
-    let content = format!(
-        "BT\n/F1 16 Tf\n72 740 Td\n({}) Tj\n/F1 10 Tf\n0 -28 Td\n({}) Tj\n0 -16 Td\n({}) Tj\nET\n",
-        escape_pdf_text(&title),
-        escape_pdf_text(filename),
-        escape_pdf_text("Metrics text remains the parity target for Picard comparisons.")
-    );
-    let objects = [
-        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_string(),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
-        format!(
-            "<< /Length {} >>\nstream\n{}endstream",
-            content.len(),
-            content
-        ),
-    ];
-    let mut pdf = String::from("%PDF-1.4\n");
-    let mut offsets = Vec::with_capacity(objects.len());
-    for (index, object) in objects.iter().enumerate() {
-        offsets.push(pdf.len());
-        let _ = write!(pdf, "{} 0 obj\n{}\nendobj\n", index + 1, object);
-    }
-    let xref_start = pdf.len();
-    let _ = write!(pdf, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
-    for offset in offsets {
-        let _ = writeln!(pdf, "{offset:010} 00000 n ");
-    }
-    let _ = write!(
-        pdf,
-        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
-        objects.len() + 1,
-        xref_start
-    );
-    fs::write(path, pdf).map_err(|error| error.to_string())
-}
-
-fn escape_pdf_text(text: &str) -> String {
-    text.replace('\\', "\\\\")
-        .replace('(', "\\(")
-        .replace(')', "\\)")
 }
 
 fn derived_dict_path(reference: &str) -> String {

@@ -158,6 +158,7 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "command": { "type": "string", "description": "Picard command name, for example MarkDuplicates or SortSam." },
                     "args": { "type": "array", "items": { "type": "string" }, "description": "Picard or GATK4-style arguments, one token per item. Declared output arguments are redirected into temporary directories." },
+                    "expected_picard_version": { "type": "string", "description": "Require an exact upstream release such as 3.4.0 before running either workload." },
                     "cwd": { "type": "string", "description": "Working directory for relative input paths. Defaults to the server's working directory." },
                 },
                 "required": ["command", "args"],

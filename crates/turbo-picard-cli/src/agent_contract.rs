@@ -162,7 +162,10 @@ fn metrics_outputs(command: &str, args: &[String], prefix: &str) -> Result<Vec<S
             _ => return Err(format!("unknown metrics outputs for {program}")),
         };
         for suffix in suffixes {
-            let ext = if suffix.ends_with(".pdf") {
+            let ext = if Path::new(suffix)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+            {
                 ""
             } else {
                 &extension
