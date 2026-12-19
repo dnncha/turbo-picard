@@ -68,6 +68,13 @@ The comparison target depends on the command:
   ignored only when the command semantics do not require exact header identity.
 * ``SortSam`` compares a coordinate-sorted record multiset so harmless tie
   ordering differences do not hide real record changes.
+* The small ``MergeSamFiles`` gate compares all record fields and
+  multiplicities against both input files. Coordinate and queryname outputs
+  must match Picard in order. With ``SORT_ORDER=unsorted``, Turbo Picard
+  concatenates inputs. Picard can interleave them using Java object identity
+  in its `merge iterator <https://github.com/samtools/htsjdk/blob/master/src/main/java/htsjdk/samtools/MergingSamRecordIterator.java>`_.
+  The gate verifies that each source retains its order. The general
+  ``verify`` command still flags any order difference.
 * New ``MarkDuplicates`` comparisons use ``markduplicates-v2``: all eleven
   scientific SAM fields, all typed auxiliary tags except ``PG``, sequence and
   read-group header definitions, and complete metrics and histogram blocks.

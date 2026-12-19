@@ -1,0 +1,370 @@
+{
+  "workload": "Synthetic sorted, uncompressed BAM. Alignment replay uses the baseline as both runs' fixed peer. No Java or biological parity claim.",
+  "candidate_commit": "41c03c11b1ce33fd360134b1697534c1a6f70d65",
+  "cpu": "AMD EPYC 7B12",
+  "os": "Linux-6.6.159+-x86_64-with-glibc2.39",
+  "cores_available": 8,
+  "mem_total": "MemTotal:       53467172 kB",
+  "samtools": "1.19.2+htslib-1.19",
+  "threads": 2,
+  "warmups": 1,
+  "repeats": 5,
+  "records": 2000000,
+  "binaries": {
+    "baseline": {
+      "version": "turbo-picard 0.1.23",
+      "sha256": "694bdae97789d5b23a40a411ac544fdce6ad4ec8da2b5683c22a9dd597dc71fa"
+    },
+    "candidate": {
+      "version": "turbo-picard 0.1.24",
+      "sha256": "7f533207605ea85d102f78507923c7577a9a3fcca6148618f942b63e1f8d2e6c"
+    }
+  },
+  "cases": {
+    "checksum": {
+      "candidate": {
+        "median_seconds": 2.204333,
+        "median_peak_rss_kib": 7680,
+        "runs": [
+          {
+            "wall_seconds": 2.261014,
+            "peak_rss_kib": 7680,
+            "argv": [
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true",
+              "CREATE_MD5_FILE=true"
+            ]
+          },
+          {
+            "wall_seconds": 2.204333,
+            "peak_rss_kib": 7680,
+            "argv": [
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true",
+              "CREATE_MD5_FILE=true"
+            ]
+          },
+          {
+            "wall_seconds": 2.171463,
+            "peak_rss_kib": 7680,
+            "argv": [
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true",
+              "CREATE_MD5_FILE=true"
+            ]
+          },
+          {
+            "wall_seconds": 2.211028,
+            "peak_rss_kib": 7808,
+            "argv": [
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true",
+              "CREATE_MD5_FILE=true"
+            ]
+          },
+          {
+            "wall_seconds": 2.094943,
+            "peak_rss_kib": 7680,
+            "argv": [
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true",
+              "CREATE_MD5_FILE=true"
+            ]
+          }
+        ]
+      },
+      "baseline": {
+        "median_seconds": 2.348325,
+        "median_peak_rss_kib": 582648,
+        "runs": [
+          {
+            "wall_seconds": 2.3408,
+            "peak_rss_kib": 582816,
+            "argv": [
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true",
+              "CREATE_MD5_FILE=true"
+            ]
+          },
+          {
+            "wall_seconds": 2.348325,
+            "peak_rss_kib": 582520,
+            "argv": [
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true",
+              "CREATE_MD5_FILE=true"
+            ]
+          },
+          {
+            "wall_seconds": 2.402954,
+            "peak_rss_kib": 582912,
+            "argv": [
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true",
+              "CREATE_MD5_FILE=true"
+            ]
+          },
+          {
+            "wall_seconds": 2.196054,
+            "peak_rss_kib": 582648,
+            "argv": [
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true",
+              "CREATE_MD5_FILE=true"
+            ]
+          },
+          {
+            "wall_seconds": 2.502697,
+            "peak_rss_kib": 582580,
+            "argv": [
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true",
+              "CREATE_MD5_FILE=true"
+            ]
+          }
+        ]
+      }
+    },
+    "alignment-replay": {
+      "candidate": {
+        "median_seconds": 3.383357,
+        "median_peak_rss_kib": 9728,
+        "runs": [
+          {
+            "wall_seconds": 3.383357,
+            "peak_rss_kib": 9856,
+            "argv": [
+              "verify",
+              "--json",
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true"
+            ]
+          },
+          {
+            "wall_seconds": 3.558489,
+            "peak_rss_kib": 9728,
+            "argv": [
+              "verify",
+              "--json",
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true"
+            ]
+          },
+          {
+            "wall_seconds": 3.112201,
+            "peak_rss_kib": 9600,
+            "argv": [
+              "verify",
+              "--json",
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true"
+            ]
+          },
+          {
+            "wall_seconds": 3.199519,
+            "peak_rss_kib": 9728,
+            "argv": [
+              "verify",
+              "--json",
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true"
+            ]
+          },
+          {
+            "wall_seconds": 4.61831,
+            "peak_rss_kib": 9856,
+            "argv": [
+              "verify",
+              "--json",
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true"
+            ]
+          }
+        ]
+      },
+      "baseline": {
+        "median_seconds": 5.671036,
+        "median_peak_rss_kib": 10112,
+        "runs": [
+          {
+            "wall_seconds": 5.671036,
+            "peak_rss_kib": 10112,
+            "argv": [
+              "verify",
+              "--json",
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true"
+            ]
+          },
+          {
+            "wall_seconds": 5.616623,
+            "peak_rss_kib": 9856,
+            "argv": [
+              "verify",
+              "--json",
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true"
+            ]
+          },
+          {
+            "wall_seconds": 5.55817,
+            "peak_rss_kib": 10240,
+            "argv": [
+              "verify",
+              "--json",
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true"
+            ]
+          },
+          {
+            "wall_seconds": 5.886357,
+            "peak_rss_kib": 10240,
+            "argv": [
+              "verify",
+              "--json",
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true"
+            ]
+          },
+          {
+            "wall_seconds": 6.503351,
+            "peak_rss_kib": 9856,
+            "argv": [
+              "verify",
+              "--json",
+              "SortSam",
+              "I=input.bam",
+              "O=result.bam",
+              "SO=coordinate",
+              "QUIET=true"
+            ]
+          }
+        ]
+      }
+    },
+    "existing-files": {
+      "candidate": {
+        "median_seconds": 0.917608,
+        "median_peak_rss_kib": 8832,
+        "runs": [
+          {
+            "wall_seconds": 0.859118,
+            "peak_rss_kib": 9216,
+            "argv": [
+              "verify",
+              "--json",
+              "--files",
+              "input.bam",
+              "copy.bam"
+            ]
+          },
+          {
+            "wall_seconds": 0.899125,
+            "peak_rss_kib": 8832,
+            "argv": [
+              "verify",
+              "--json",
+              "--files",
+              "input.bam",
+              "copy.bam"
+            ]
+          },
+          {
+            "wall_seconds": 0.917608,
+            "peak_rss_kib": 8832,
+            "argv": [
+              "verify",
+              "--json",
+              "--files",
+              "input.bam",
+              "copy.bam"
+            ]
+          },
+          {
+            "wall_seconds": 0.953837,
+            "peak_rss_kib": 8832,
+            "argv": [
+              "verify",
+              "--json",
+              "--files",
+              "input.bam",
+              "copy.bam"
+            ]
+          },
+          {
+            "wall_seconds": 0.948672,
+            "peak_rss_kib": 8832,
+            "argv": [
+              "verify",
+              "--json",
+              "--files",
+              "input.bam",
+              "copy.bam"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "input": {
+    "bytes": 590280710,
+    "sha256": "f7f69879994a6694036ecefe573e841293705010c4c908e9f08b4d3eda41697b"
+  }
+}

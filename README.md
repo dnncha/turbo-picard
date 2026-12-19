@@ -130,6 +130,10 @@ Paired warm-cache medians (1 warmup + 3 repeats) on Apple M5 comparing [`main`](
 
 ---
 
+### Comparing existing files and writing checksums
+
+On one uncompressed, already sorted BAM with two million synthetic records, `SortSam CREATE_MD5_FILE=true` used **7.5 MiB** median peak RSS in [41c03c11](https://github.com/dnncha/turbo-picard/commit/41c03c11b1ce33fd360134b1697534c1a6f70d65), down from **569 MiB** in 0.1.23. Checking two existing copies took **0.918 s**. These five-run medians describe local I/O on one Colab CPU VM. No sorting or Java execution was needed. [Reproduce the measurements and inspect every run](https://github.com/dnncha/turbo-picard/tree/main/benchmarks/verification-io).
+
 ### Keep upstream Picard as automatic fallback
 
 `turbo-picard` runs natively when a command and its options fall inside its documented native scope (35 Picard commands and seven utilities), and forwards the remaining **86 commands** (or unsupported flags) to upstream Picard when configured:

@@ -294,7 +294,7 @@ def main() -> None:
         page.evaluate("window.__getSelection=window.getSelection; window.getSelection=()=>null")
         copy.click()
         expect(status).to_contain_text("Select the script text")
-        expect(page.locator(".codebox pre")).to_be_focused()
+        expect(page.locator("#trial-script").locator("..")).to_be_focused()
         page.evaluate("window.getSelection=window.__getSelection")
         report["checks"].append("clipboard: failed selection offers manual copying and focuses the script")
         page.locator("#trial-input").fill("/data/changed.bam")

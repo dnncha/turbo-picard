@@ -30,6 +30,7 @@
 <p>On this page</p>
 <a href="#wgs-30x">30x WGS vs Picard</a>
 <a href="#competitors">Riker, FastDup &amp; samtools</a>
+<a href="#verification">Verification &amp; MD5</a>
 <a href="#status">Dataset scope</a>
 <a href="#suite">32-command fixture suite</a>
 <a href="#results">All 32 timings</a>
@@ -103,6 +104,12 @@
 <tr><td>Picard 3.4.0</td><td class="num dim">2.678 s</td><td class="num dim">721.3 MiB</td><td class="num dim">1.00×</td><td><span class="parity-ref">✓ Reference</span></td></tr>
 </tbody></table>
 </div>
+
+<h2 id="verification">What does it cost to check two million reads?</h2>
+<p>On 19 December 2026, we compared Turbo Picard 0.1.23 with build <code>41c03c11</code> on one Google Colab CPU VM. The input was an uncompressed, already sorted BAM with two million synthetic reads. Streaming the checksum removed the need to hold a full copy in memory.</p>
+<div class="table-scroll" role="region" aria-label="Synthetic BAM I/O measurements" tabindex="0"><table class="bench-table"><thead><tr><th scope="col">Operation</th><th scope="col" class="num">0.1.23 time</th><th scope="col" class="num">41c03c11 time</th><th scope="col" class="num">0.1.23 RSS</th><th scope="col" class="num">41c03c11 RSS</th></tr></thead><tbody><tr><th scope="row">Copy sorted BAM with MD5</th><td class="num">2.348 s</td><td class="num">2.204 s</td><td class="num">568.992 MiB</td><td class="num">7.5 MiB</td></tr><tr><th scope="row">Replay SortSam with a fixed peer</th><td class="num">5.671 s</td><td class="num">3.383 s</td><td class="num">9.875 MiB</td><td class="num">9.5 MiB</td></tr><tr><th scope="row">Compare two existing BAMs</th><td class="num">Unavailable</td><td class="num">0.918 s</td><td class="num">Unavailable</td><td class="num">8.625 MiB</td></tr></tbody></table></div>
+<p>Each result is the median of five warm runs. RSS is peak resident memory, measured per process. The replay used Turbo Picard 0.1.23 as a fixed peer for both builds to isolate the cost of verification. No Java, genome processing or sorting was timed here.</p>
+<p><a href="https://github.com/dnncha/turbo-picard/tree/v0.1.24/benchmarks/verification-io">Inspect all runs and reproduce the test ↗</a> · <a href="../evaluate/#existing">Compare your own files →</a></p>
 
 <h2 id="status">What each benchmark record proves</h2>
 <p>Different datasets answer different adoption questions. Use whole-genome and 1-CPU runs to estimate runtime and memory; use the 32-command suite and pinned real inputs to check parity coverage.</p>

@@ -89,7 +89,9 @@ class MarketingSiteTests(unittest.TestCase):
             for _ in range(2):
                 (out / "index.html").write_text("Sphinx default")
                 build.deploy_to_sphinx(app, None)
-                assert "Run your Picard task." in (out / "index.html").read_text()
+                assert (out / "index.html").read_bytes() == (build.ROOT / "docs/site/index.html").read_bytes()
+                assert "turbo-picard verify --demo" in (out / "index.html").read_text()
+                assert (out / "assets/example-report.html").is_file()
                 assert (out / "quickstart.html").read_text() == "docs are preserved"
                 assert (out / "adoption.html").read_text() == '<a href="./">Home</a><a href="./#top">Top</a>'
                 assert (out / "solutions/bam-to-fastq/index.html").is_file()

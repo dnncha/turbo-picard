@@ -53,33 +53,7 @@ for sort_order in coordinate queryname unsorted; do
     VALIDATION_STRINGENCY=SILENT \
     QUIET=true
 
-  python3 - "$sort_order" "$workdir/turbo-$sort_order.sam" "$workdir/picard-$sort_order.sam" <<'PY'
-import sys
-sort_order, turbo_path, picard_path = sys.argv[1:]
-
-def header_sort_order(path):
-    with open(path, encoding="utf-8") as handle:
-        for line in handle:
-            if line.startswith("@HD\t"):
-                for field in line.rstrip("\n").split("\t")[1:]:
-                    if field.startswith("SO:"):
-                        return field[3:]
-    return None
-
-def record_names(path):
-    names = []
-    with open(path, encoding="utf-8") as handle:
-        for line in handle:
-            if not line.startswith("@"):
-                names.append(line.split("\t", 1)[0])
-    return names
-
-if header_sort_order(turbo_path) != sort_order:
-    raise SystemExit(f"turbo-picard MergeSamFiles did not set SO:{sort_order}")
-if record_names(turbo_path) != record_names(picard_path):
-    raise SystemExit("MergeSamFiles record order differs from Picard")
-print(f"MergeSamFiles {sort_order} output order matches Picard")
-PY
+  python3 "$repo_root/tools/merge_fixture.py" "$workdir" "$sort_order"
 done
 
 cargo run -q -p turbo-picard-cli --bin picard -- \
@@ -178,6 +152,7 @@ cargo run -q -p turbo-picard-cli --bin picard -- \
   QUIET=true
 
 python3 - "$workdir/turbo-sidecars.sam" "$workdir/picard-sidecars.sam" "$workdir" <<'PY'
+import hashlib
 import re
 import sys
 from pathlib import Path
@@ -207,7 +182,8 @@ if missing:
     raise SystemExit(f"MergeSamFiles sidecar outputs missing: {missing}")
 for name in ["turbo-sidecars.bam.md5", "picard-sidecars.bam.md5"]:
     text = (workdir / name).read_text(encoding="utf-8").strip()
-    if not re.fullmatch(r"[0-9a-f]{32}", text):
+    digest = hashlib.md5((workdir / name.removesuffix(".md5")).read_bytes(), usedforsecurity=False).hexdigest()
+    if not re.fullmatch(r"[0-9a-f]{32}", text) or text != digest:
         raise SystemExit(f"MergeSamFiles invalid md5 sidecar content in {name}: {text!r}")
 print("MergeSamFiles runtime sidecars and BAM record order match Picard")
 PY

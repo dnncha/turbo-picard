@@ -199,6 +199,38 @@ def command_catalogue(matrix: dict[str, Any]) -> str:
     return "\n".join(cards)
 
 
+def verification_io_table(data: dict[str, Any]) -> str:
+    rows = []
+    for case, label in (
+        ("checksum", "Copy sorted BAM with MD5"),
+        ("alignment-replay", "Replay SortSam with a fixed peer"),
+        ("existing-files", "Compare two existing BAMs"),
+    ):
+        case_data = data["cases"][case]
+        cells = []
+        for field in ("median_seconds", "median_peak_rss_kib"):
+            for name in ("baseline", "candidate"):
+                if name not in case_data:
+                    if case != "existing-files" or name != "baseline":
+                        raise ValueError(f"missing measurement for {case} {name}")
+                    value = "Unavailable"
+                elif field == "median_seconds":
+                    value = f"{case_data[name][field]:.3f} s"
+                else:
+                    value = f"{case_data[name][field] / 1024:.3f}".rstrip("0").rstrip(".") + " MiB"
+                cells.append(f'<td class="num">{value}</td>')
+        rows.append(f'<tr><th scope="row">{label}</th>{"".join(cells)}</tr>')
+    version = esc(data["binaries"]["baseline"]["version"].split()[-1])
+    revision = esc(data["candidate_commit"][:8])
+    return (
+        '<div class="table-scroll" role="region" aria-label="Synthetic BAM I/O measurements" tabindex="0">'
+        '<table class="bench-table"><thead><tr><th scope="col">Operation</th>'
+        f'<th scope="col" class="num">{version} time</th><th scope="col" class="num">{revision} time</th>'
+        f'<th scope="col" class="num">{version} RSS</th><th scope="col" class="num">{revision} RSS</th>'
+        f"</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
+    )
+
+
 def evidence_table(data: dict[str, Any]) -> str:
     rows: list[str] = []
     for b in sorted(data["benchmarks"], key=lambda x: x["command"].lower()):
@@ -414,6 +446,9 @@ def render_all(root: Path = ROOT) -> dict[str, bytes]:
     if data["summary"]["command_count"] != len(data["benchmarks"]):
         raise ValueError("benchmark count does not match evidence")
     manifest = json.loads((root / "benchmarks/real-data/manifest.json").read_text())
+    io_table = verification_io_table(
+        json.loads((root / "benchmarks/verification-io/2026-12-19-colab.json").read_text())
+    )
     chrome = (root / "website/layout.html").read_text()
     fallback_count = sum(c["status"] == "fallback-only" for c in matrix["commands"])
     native_count = sum(c["status"] != "fallback-only" and c["name"] not in UTILITIES for c in matrix["commands"])
@@ -544,6 +579,7 @@ def render_all(root: Path = ROOT) -> dict[str, bytes]:
         body = (
             body.replace("{{CATALOGUE}}", command_catalogue(matrix))
             .replace("{{BENCHMARK_TABLE}}", evidence_table(data))
+            .replace("{{VERIFY_IO_TABLE}}", io_table)
             .replace("{{SAMPLE_RESULTS}}", sample_results(data))
         )
         body = body.replace("{{REAL_DATA_PROVENANCE}}", real_data_provenance(manifest))
