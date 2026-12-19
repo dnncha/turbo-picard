@@ -1,4 +1,4 @@
-# Turbo Picard 0.1.24
+# Turbo Picard 0.1.25
 
 > Native Rust implementations of 35 Picard 3.4.0 commands plus 7 diagnostic and verification utilities, accepting Picard KEY=VALUE and GATK4 --kebab-case flags in Nextflow, nf-core, WDL, Snakemake, and shell pipelines, with transparent fallback to upstream Picard for the remaining 86 commands.
 

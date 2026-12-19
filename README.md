@@ -17,7 +17,7 @@ Install in a separate environment so the bundled `picard` shim stays off your us
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
-python3 -m pip install turbo-picard==0.1.24
+python3 -m pip install turbo-picard==0.1.25
 turbo-picard verify --demo --report-dir first-check
 ```
 
@@ -53,7 +53,7 @@ PICARD_JAR=/opt/picard/picard.jar turbo-picard verify --expect-picard 3.4.0 --re
 For a pinned container or a local source build, use either command below.
 
 ```bash
-docker run --rm ghcr.io/dnncha/turbo-picard:0.1.24 --version
+docker run --rm ghcr.io/dnncha/turbo-picard:0.1.25 --version
 cargo install --locked --path crates/turbo-picard-cli --bin turbo-picard --bin picard
 ```
 
@@ -282,7 +282,7 @@ Real-data evidence lives in `benchmarks/real-data/` and records pinned input sou
 
 ## Packaging Status & Citation
 
-- **Release:** The current source release is `0.1.24` on [GitHub Releases](https://github.com/dnncha/turbo-picard/releases/tag/v0.1.24) and [PyPI](https://pypi.org/project/turbo-picard/0.1.24/) (Linux x86_64, Linux ARM64 `manylinux_2_28`, macOS Intel, and Apple Silicon wheels, plus sdist). See [`CHANGELOG.md`](CHANGELOG.md) for release notes and [`website/assets/distribution-status.json`](website/assets/distribution-status.json) for observed build checksums.
+- **Release:** The current source release is `0.1.25` on [GitHub Releases](https://github.com/dnncha/turbo-picard/releases/tag/v0.1.25) and [PyPI](https://pypi.org/project/turbo-picard/0.1.25/) (Linux x86_64, Linux ARM64 `manylinux_2_28`, macOS Intel, and Apple Silicon wheels, plus sdist). See [`CHANGELOG.md`](CHANGELOG.md) for release notes and [`website/assets/distribution-status.json`](website/assets/distribution-status.json) for observed build checksums.
 - **Bioconda:** Accepted [initial recipes](https://github.com/bioconda/bioconda-recipes/pull/65922) on 4 October 2026 (`0.1.15` in Bioconda indexes on 25 October; combined update open upstream in [#72127](https://github.com/bioconda/bioconda-recipes/pull/72127)). [`turbo-picard-full`](packaging/bioconda/turbo-picard-full/README.md) documents the combined `turbo-picard + picard + openjdk` recipe.
 - **Citation:** Cite the archived `turbo-picard` release you used via [`CITATION.cff`](CITATION.cff) (DOI `10.5281/zenodo.20541927`). Cite benchmark and validation inputs separately with immutable source URLs, commits or accessions, and input SHA-256 hashes. Docs live in [`docs/`](docs/); JOSS submission notes are in [`docs/joss-submission.rst`](docs/joss-submission.rst).
 

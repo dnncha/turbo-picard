@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.25 — 2026-12-19
+
+This patch updates `serde_json` from 1.0.150 to 1.0.157 following the dependency audit. It keeps the verification commands, report formats and QC charts from [v0.1.24](https://github.com/dnncha/turbo-picard/releases/tag/v0.1.24). No alignment or metrics algorithms changed in this patch.
+
 ## 0.1.24 — 2026-12-19
 
 Run `turbo-picard verify --demo --report-dir first-check` to try the installed native MarkDuplicates command on three synthetic reads. Open `first-check/report.html` to review the two checks against saved Picard 3.4.0 results. The example runs without Java.

@@ -26,11 +26,11 @@ documented, tested against Picard 3.4.0, and kept explicit.
 
 ## Source
 
-Both recipes point at the immutable `v0.1.24` source archive on GitHub:
+Both recipes point at the immutable `v0.1.25` source archive on GitHub:
 
-- URL: `https://github.com/dnncha/turbo-picard/archive/refs/tags/v0.1.24.tar.gz`
+- URL: `https://github.com/dnncha/turbo-picard/archive/refs/tags/v0.1.25.tar.gz`
 Archive SHA-256:
-`eaf5531346ef493b0d505cab856eb40c727c0bb3355a7566c13464a5ab66a35d`
+`<github-v0.1.25-source-archive-sha256>`
 
 ## Evidence
 
