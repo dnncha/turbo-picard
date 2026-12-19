@@ -45,9 +45,10 @@ pub(crate) fn scope(kind: &str) -> (&'static str, &'static str) {
             "Gzip",
             "Every decompressed byte, including concatenated gzip members.",
         ),
-        "bai_index" => (
-            "BAI index",
-            "Index bytes or per-contig query counts against sibling BAMs. Individual query results are not compared.",
+        "bai_index" => ("BAI index", "Index bytes only. No queries were run."),
+        "bai_queries" => (
+            "Index queries",
+            "Every ordered record returned by a full query of each contig. This excludes unplaced reads and does not test every subregion.",
         ),
         "pdf_chart_summary" => (
             "PDF markers",
@@ -69,7 +70,10 @@ pub(crate) fn scope(kind: &str) -> (&'static str, &'static str) {
 impl PublicReport {
     pub(crate) fn from_private(report: &Value) -> Self {
         let files = report["mode"] == "files";
-        let command = if files {
+        let demo = report["mode"] == "demo";
+        let command = if demo {
+            "MarkDuplicates example"
+        } else if files {
             "Existing files"
         } else {
             report["command"]
@@ -116,6 +120,18 @@ impl PublicReport {
                 "incomplete",
                 "No complete comparison is available. Review the private diagnostics.",
             ),
+        };
+        let guidance = match (demo, verdict) {
+            (true, "pass") => {
+                "Native MarkDuplicates matched the bundled Picard 3.4.0 alignment and metrics on three synthetic reads. Next, run verify on representative data."
+            }
+            (true, "mismatch") => {
+                "The built-in check differs from saved Picard 3.4.0 results. Check the installation before using this tool."
+            }
+            (true, _) => {
+                "The built-in check failed. Run turbo-picard doctor and review the private diagnostics."
+            }
+            _ => guidance,
         };
         let runs = [("turbo", "Turbo Picard"), ("picard", "Upstream Picard")]
             .into_iter()
@@ -235,7 +251,7 @@ impl PublicReport {
                 row.scope,
                 row.count.map_or_else(String::new, |n| format!(
                     "<small>{n} matching {}{}</small>",
-                    if row.name == "Alignment" {
+                    if matches!(row.name, "Alignment" | "Index queries") {
                         "records"
                     } else {
                         "lines"
@@ -263,7 +279,7 @@ impl PublicReport {
         }
         if !runs.is_empty() {
             runs = format!(
-                "<section><h2>Execution</h2><div class=\"runs\">{runs}</div><p>One run per tool. Times exclude the comparison itself.</p></section>"
+                "<section><h2>Execution</h2><div class=\"runs\">{runs}</div><p>Times cover command execution only. Comparison time is excluded.</p></section>"
             );
         }
         include_str!("verify_report.html")

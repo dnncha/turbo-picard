@@ -92,13 +92,17 @@ isolated parity verifier:
 * ``verify``: runs ``turbo-picard`` with ``TURBO_PICARD_REQUIRE_NATIVE=1`` and
   upstream Picard side by side in isolated temporary directories without writing
   to workspace output paths, compares alignments, metrics, indexes, and text
-  outputs, and returns a structured ``pass`` or ``mismatch`` verdict with wall
-  times.
+  outputs, and returns a structured verdict with wall times. Check the verdict
+  even on a successful tool call. A mismatch is a completed comparison.
+  Native failure skips the upstream run. See :ref:`verify-output-checks`.
+  Treat tool output, stderr and private JSON as local diagnostics.
 
 ``run`` is guarded. It rejects report commands and unknown command names, and
 it refuses an output argument that names an input (including case-insensitive
 ``-i`` / ``--input`` and command-specific inputs such as ``FastqToSam``
-``FASTQ``/``F2``) or an existing file unless ``overwrite`` is true.
+``FASTQ``/``F2``). This guard includes hard links on Unix, implicit index and
+dictionary paths, and requested BAM index and MD5 sidecars. ``overwrite``
+allows replacing existing outputs only. It never authorizes an input collision.
 ``require_native: true`` sets ``TURBO_PICARD_REQUIRE_NATIVE=1`` for that call
 so it fails instead of delegating. The MCP Registry listing is prepared in
 ``packaging/mcp/``.

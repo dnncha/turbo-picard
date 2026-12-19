@@ -19,11 +19,17 @@ For the quickest first try, install from PyPI in a fresh environment:
    python3 -m pip install --upgrade pip
    python3 -m pip install turbo-picard
    turbo-picard --version
+   turbo-picard verify --demo --report-dir first-check
+
+Open ``first-check/report.html`` offline. The demo runs native
+``MarkDuplicates`` on three synthetic reads and checks the alignment and
+metrics against bundled Picard 3.4.0 results. It requires no Java, network
+connection or personal data once installed. Use a fresh directory each time.
 
 Check :doc:`packaging` for release-specific wheel and container availability.
 Use a dedicated environment for the first evaluation so the optional ``picard``
 shim cannot replace the upstream executable in an existing pipeline.
-Bioconda installation remains conditional on acceptance of the submitted recipe.
+If installing through Bioconda, check the installed version before using these options.
 
 The PyPI package installs two commands:
 
@@ -39,6 +45,45 @@ The PyPI package installs two commands:
 Use a dedicated virtual environment if you also need upstream Picard on the
 same machine. Inside that environment, the ``picard`` command from this package
 can shadow another Picard installation.
+
+Check an existing step
+----------------------
+
+If you already ran both tools, compare their outputs directly. Put the candidate
+first in each pair. The check reads the files locally without executing a pipeline.
+
+.. code-block:: bash
+
+   turbo-picard verify --report-dir review \
+     --files new.bam original.bam \
+     --files new.metrics.txt original.metrics.txt
+
+Otherwise, give the upstream JAR and a representative input. Turbo Picard runs
+the native command first with delegation disabled. Both programs write to
+temporary directories. Reserve scratch space for two copies of the output.
+
+.. code-block:: bash
+
+   PICARD_JAR=/opt/picard/picard.jar turbo-picard verify --report-dir sort-check \
+     SortSam I=sample.bam O=sorted.bam SO=coordinate
+
+Read the **scope** of each check in ``report.html``. On a difference, inspect
+``private.json`` locally. It can contain paths, arguments, table values and error
+text. The HTML, Markdown and JUnit reports omit these details. Review the
+remaining counts, timing and platform details before sharing any report.
+
+For CI, collect the XML even when the process exits nonzero. A mismatch or a
+failed run exits 1. An unreadable input, invalid request or unavailable tool
+exits 2. A pass exits 0. Check the process status as well as the report since
+option errors and failures writing files can prevent report creation.
+
+.. code-block:: bash
+
+   turbo-picard verify --format junit --files new.bam original.bam > checks.xml
+
+See :ref:`verify-output-checks` for detailed rules, including how to request
+an exact byte comparison. A passing demo checks the installation. Use your own
+representative data to decide whether to switch a workflow.
 
 Install from source
 -------------------

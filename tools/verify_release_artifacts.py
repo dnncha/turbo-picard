@@ -133,6 +133,20 @@ def validate_wheel(
     return errors
 
 
+SDIST_BUILD_INPUTS = (
+    "LICENSE",
+    "docs/picard-3.4.0-commands.txt",
+    "docs/command-matrix.yml",
+    "docs/site/assets/benchmark-data.json",
+    "fixtures/markduplicates/basic/input.bam",
+    "fixtures/markduplicates/basic/input.sam",
+    "fixtures/markduplicates/basic/picard.bam",
+    "fixtures/markduplicates/basic/picard.metrics.txt",
+    "Cargo.lock",
+    "crates/turbo-picard-cli/src/verify_report.html",
+)
+
+
 def validate_sdist(
     artifact: Path,
     expected_version: str,
@@ -157,6 +171,7 @@ def validate_sdist(
                 f"{expected_root}PKG-INFO",
                 f"{expected_root}Cargo.toml",
                 f"{expected_root}pyproject.toml",
+                *(f"{expected_root}{name}" for name in SDIST_BUILD_INPUTS),
             }
             for missing in sorted(required - files):
                 errors.append(f"{artifact.name} missing {missing}")

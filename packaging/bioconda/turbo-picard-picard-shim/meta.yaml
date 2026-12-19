@@ -1,13 +1,13 @@
 {% set name = "turbo-picard-picard-shim" %}
-{% set version = "0.1.23" %}
+{% set version = "0.1.24" %}
 
 package:
   name: {{ name|lower }}
   version: {{ version }}
 
 source:
-  url: https://github.com/dnncha/turbo-picard/archive/refs/tags/v0.1.23.tar.gz
-  sha256: 6fe98bfb4e9f94397b7bbb5287a693e5ff9558c71c230871606f4d5bb4bfb07d
+  url: https://github.com/dnncha/turbo-picard/archive/refs/tags/v0.1.24.tar.gz
+  sha256: <github-v0.1.24-source-archive-sha256>
 build:
   number: 0
   skip: true  # [win]

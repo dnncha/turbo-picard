@@ -131,9 +131,8 @@ def load_pyproject(root: Path = ROOT) -> dict[str, Any]:
                 "bindings": string_value(text, "tool.maturin", "bindings"),
                 "strip": bool_value(text, "tool.maturin", "strip"),
                 "include": [
-                    {"path": "LICENSE", "format": "sdist"}
-                    if 'include = [{ path = "LICENSE", format = "sdist" }]' in text
-                    else {}
+                    {"path": name, "format": "sdist"}
+                    for name in re.findall(r'\{\s*path\s*=\s*"([^"]+)"\s*,\s*format\s*=\s*"sdist"\s*\}', text)
                 ],
             }
         },

@@ -54,7 +54,16 @@ Changelog = "https://github.com/dnncha/turbo-picard/releases"
 manifest-path = "crates/turbo-picard-cli/Cargo.toml"
 bindings = "bin"
 strip = true
-include = [{ path = "LICENSE", format = "sdist" }]
+include = [
+  { path = "LICENSE", format = "sdist" },
+  { path = "docs/picard-3.4.0-commands.txt", format = "sdist" },
+  { path = "docs/command-matrix.yml", format = "sdist" },
+  { path = "docs/site/assets/benchmark-data.json", format = "sdist" },
+  { path = "fixtures/markduplicates/basic/input.bam", format = "sdist" },
+  { path = "fixtures/markduplicates/basic/input.sam", format = "sdist" },
+  { path = "fixtures/markduplicates/basic/picard.bam", format = "sdist" },
+  { path = "fixtures/markduplicates/basic/picard.metrics.txt", format = "sdist" },
+]
 
 [dependency-groups]
 dev = ["pytest>=8", "PyYAML==6.0.3", "types-PyYAML"]

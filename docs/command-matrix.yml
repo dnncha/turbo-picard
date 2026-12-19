@@ -547,7 +547,7 @@ commands:
   - name: verify
     status: native
     parity_script: tools/verify_basic_verify_parity.sh
-    native_scope: "turbo-picard utility command that runs turbo-picard (with TURBO_PICARD_REQUIRE_NATIVE=1) side by side against upstream Picard inside isolated temporary output directories, compares outputs semantically without touching workspace paths, and prints human text, --json, or --shareable-report Markdown."
+    native_scope: "Check native MarkDuplicates with a bundled Picard fixture (--demo), compare existing output pairs (--files), or run a supported command with native execution required and compare it with upstream Picard in temporary output directories. Reports describe the checks, counts and first differences. Save private JSON and redacted HTML, Markdown and JUnit XML together with --report-dir."
     fallback_scope: This is not an upstream Picard command and does not delegate to fallback.
   - name: ViewSam
     status: partial-native

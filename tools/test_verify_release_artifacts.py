@@ -71,10 +71,15 @@ docker run --rm ghcr.io/dnncha/turbo-picard:0.1.11 --version
             archive.writestr("turbo_picard-0.1.11.dist-info/WHEEL", "Wheel-Version: 1.0\n")
             archive.writestr("turbo_picard-0.1.11.dist-info/RECORD", "")
 
-    def write_sdist(self, path: Path) -> None:
+    def write_sdist(self, path: Path, omit: str | None = None) -> None:
         root = "turbo_picard-0.1.11"
         with tarfile.open(path, "w:gz") as archive:
             for name, content in {
+                **{
+                    f"{root}/{name}": "build input"
+                    for name in verify_release_artifacts.SDIST_BUILD_INPUTS
+                    if name != omit
+                },
                 f"{root}/README.md": self.readme,
                 f"{root}/PKG-INFO": self.metadata().decode(),
                 f"{root}/Cargo.toml": '[workspace.package]\nversion = "0.1.11"\n',
@@ -84,6 +89,18 @@ docker run --rm ghcr.io/dnncha/turbo-picard:0.1.11 --version
                 info = tarfile.TarInfo(name)
                 info.size = len(data)
                 archive.addfile(info, io.BytesIO(data))
+
+    def test_source_distributions_need_the_inputs_rust_embeds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "turbo_picard-0.1.11.tar.gz"
+            for missing in (
+                "docs/command-matrix.yml",
+                "docs/site/assets/benchmark-data.json",
+                "fixtures/markduplicates/basic/picard.bam",
+            ):
+                self.write_sdist(path, omit=missing)
+                errors = verify_release_artifacts.validate_sdist(path, self.version, self.readme)
+                assert any(missing in message for message in errors), errors
 
     def test_accepts_matching_wheel_and_sdist(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -303,6 +303,7 @@ Available commands:
   capabilities      Lists the complete native/fallback and benchmark evidence contract
   explain COMMAND   Explains whether a command is native, partial-native, or fallback-only
   trial COMMAND     Prints a side-by-side Picard/turbo-picard trial contract
+  verify --demo     Checks native MarkDuplicates against bundled Picard results
   verify COMMAND    Runs turbo-picard side by side against Picard in isolated temp dirs
   verify --files    Compares existing outputs locally without running either tool
   mcp               Serves capabilities, explain, trial, doctor, run and verify over MCP stdio
@@ -440,7 +441,8 @@ and CI integrations."
 fn print_verify_help(program_name: &str) {
     println!(
         "\
-Usage: {program_name} verify [OPTIONS] <PicardCommand> [KEY=VALUE ...]
+Usage: {program_name} verify [OPTIONS] --demo
+       {program_name} verify [OPTIONS] <PicardCommand> [KEY=VALUE ...]
        {program_name} verify [OPTIONS] --files LEFT RIGHT [--files LEFT RIGHT ...]
 
 Run a native command and Picard in separate temporary output directories, or
@@ -448,6 +450,7 @@ compare files you already have. The --files mode runs neither tool and needs
 no Java. A pass covers only the checks and outputs listed in the report.
 
 Options (before <PicardCommand>):
+  --demo                   Run a built-in MarkDuplicates check without Java
   --files LEFT RIGHT       Compare an existing pair. Repeat for sidecars.
   --bytewise               Require identical bytes for every --files pair
   --reference FASTA        Reference for existing CRAM files
@@ -459,6 +462,7 @@ Options (before <PicardCommand>):
   -h, --help               Show this help message
 
 Examples:
+  {program_name} verify --demo --report-dir example
   {program_name} verify --report-dir check SortSam I=in.bam O=out.bam SO=coordinate
   {program_name} verify --files new.bam old.bam --files new.txt old.txt
   {program_name} verify --format junit --files new.txt old.txt > results.xml
@@ -764,6 +768,7 @@ enum VerifyFormat {
 }
 
 enum VerifyInput {
+    Demo,
     Execute {
         command: String,
         args: Vec<String>,
@@ -789,6 +794,7 @@ fn parse_verify_args(args: &[String]) -> Result<VerifyInvocation, CommandError> 
     let mut report_dir = None;
     let mut reference = None;
     let mut bytewise = false;
+    let mut demo = false;
     let mut pairs = Vec::new();
     let mut iter = args.iter().map(String::as_str);
     while let Some(arg) = iter.next() {
@@ -799,6 +805,13 @@ fn parse_verify_args(args: &[String]) -> Result<VerifyInvocation, CommandError> 
         };
         let next_format = match arg {
             "--help" | "-h" => return Ok(VerifyInvocation::Help),
+            "--demo" => {
+                if demo {
+                    return Err("provide --demo only once".into());
+                }
+                demo = true;
+                continue;
+            }
             "--files" => {
                 pairs.push((value()?.to_string(), value()?.to_string()));
                 continue;
@@ -829,6 +842,9 @@ fn parse_verify_args(args: &[String]) -> Result<VerifyInvocation, CommandError> 
                 return Err(unsupported(format!("unsupported verify option: {s}")));
             }
             command => {
+                if demo {
+                    return Err("--demo runs its own command. Remove the extra arguments.".into());
+                }
                 if !pairs.is_empty() || bytewise || reference.is_some() {
                     return Err("use --files LEFT RIGHT for each pair. File options cannot be combined with a Picard command".into());
                 }
@@ -860,6 +876,16 @@ fn parse_verify_args(args: &[String]) -> Result<VerifyInvocation, CommandError> 
             );
         }
     }
+    if demo {
+        if bytewise || reference.is_some() || !pairs.is_empty() {
+            return Err("--demo cannot be combined with --files, --bytewise or --reference".into());
+        }
+        return Ok(VerifyInvocation::Run {
+            format: format.unwrap_or(VerifyFormat::Text),
+            input: VerifyInput::Demo,
+            report_dir,
+        });
+    }
     if pairs.is_empty() {
         return Err("usage: turbo-picard verify [OPTIONS] <PicardCommand> [KEY=VALUE ...] or verify --files LEFT RIGHT".into());
     }
@@ -888,6 +914,7 @@ fn run_verify(
         return Err(format!("report directory already exists: {dir}. Choose a new path.").into());
     }
     let report = match input {
+        VerifyInput::Demo => mcp_verify::run_demo()?,
         VerifyInput::Execute { command, args } => {
             let cwd = env::current_dir()
                 .map_err(|error| format!("cannot read working directory: {error}"))?;
@@ -897,7 +924,15 @@ fn run_verify(
             pairs,
             reference,
             bytewise,
-        } => mcp_verify::compare_existing(pairs, reference.as_deref(), *bytewise)?,
+        } => mcp_verify::compare_existing(pairs, reference.as_deref(), *bytewise).unwrap_or_else(
+            |error| {
+                serde_json::json!({
+                    "schema_version": 1, "command": "files", "mode": "files", "bytewise": bytewise,
+                    "turbo_picard_version": env!("CARGO_PKG_VERSION"), "verdict": "incomplete",
+                    "error": error.to_string(), "outputs": [],
+                })
+            },
+        ),
     };
     let public = verify_report::PublicReport::from_private(&report);
     if let Some(dir) = report_dir {
@@ -916,7 +951,7 @@ fn run_verify(
     println!("{rendered}");
     Ok(match report["verdict"].as_str() {
         Some("pass") => 0,
-        Some("unavailable") => 2,
+        Some("unavailable" | "incomplete") => 2,
         _ => 1,
     })
 }

@@ -27,6 +27,65 @@ pub(crate) fn verify_tool(arguments: &Map<String, Value>) -> Result<(Value, bool
     run_verify_report(&command, &args, &cwd)
 }
 
+fn native_command() -> Result<Command, String> {
+    let mut native = Command::new(env::current_exe().map_err(|error| error.to_string())?);
+    native
+        .env("TURBO_PICARD_REQUIRE_NATIVE", "1")
+        .env_remove("TURBO_PICARD_FALLBACK_COMMAND");
+    Ok(native)
+}
+
+pub(crate) fn run_demo() -> Result<Value, CommandError> {
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let root = tmp.path();
+    for (name, data) in [
+        (
+            "input.bam",
+            &include_bytes!("../../../fixtures/markduplicates/basic/input.bam")[..],
+        ),
+        (
+            "picard.bam",
+            &include_bytes!("../../../fixtures/markduplicates/basic/picard.bam")[..],
+        ),
+        (
+            "picard.metrics.txt",
+            &include_bytes!("../../../fixtures/markduplicates/basic/picard.metrics.txt")[..],
+        ),
+    ] {
+        fs::write(root.join(name), data).map_err(|e| e.to_string())?;
+    }
+    let args = [
+        "MarkDuplicates",
+        "I=input.bam",
+        "O=native.bam",
+        "M=native.metrics.txt",
+        "ASSUME_SORTED=true",
+        "VALIDATION_STRINGENCY=SILENT",
+        "QUIET=true",
+        "TMP_DIR=.",
+    ]
+    .map(String::from);
+    let native = run_captured(native_command()?, &args, root, "turbo-picard", false)?;
+    let mut report = json!({
+        "schema_version": 1, "command": "MarkDuplicates", "mode": "demo",
+        "turbo_picard_version": env!("CARGO_PKG_VERSION"), "require_native": true,
+        "reference": "Bundled Picard 3.4.0 outputs from fixtures/markduplicates/basic",
+        "turbo": native.summary(), "outputs": [],
+    });
+    if native.exit_code != 0 {
+        report["verdict"] = json!("turbo_failed");
+        return Ok(report);
+    }
+    let mut comparisons = Vec::new();
+    for (a, b) in [
+        ("native.bam", "picard.bam"),
+        ("native.metrics.txt", "picard.metrics.txt"),
+    ] {
+        comparisons.push(compare_output_file(&root.join(a), &root.join(b), a, None)?);
+    }
+    Ok(complete_report(report, comparisons))
+}
+
 pub(crate) fn run_verify_report(
     command: &str,
     args: &[String],
@@ -81,10 +140,7 @@ pub(crate) fn run_verify_report(
             .is_some_and(|(key, _)| agent_contract::is_output_argument(command, key))
     });
 
-    let mut native = Command::new(env::current_exe().map_err(|error| error.to_string())?);
-    native
-        .env("TURBO_PICARD_REQUIRE_NATIVE", "1")
-        .env_remove("TURBO_PICARD_FALLBACK_COMMAND");
+    let native = native_command()?;
     let turbo = run_captured(native, &turbo_args, cwd, "turbo-picard", stdout_only)?;
     report["turbo"] = turbo.summary();
     if turbo.exit_code != 0 {
@@ -119,7 +175,13 @@ pub(crate) fn run_verify_report(
             records_compared: None,
         }]
     } else {
-        compare_output_directories(&turbo_dir, &picard_dir, reference.as_deref(), &turbo_args)?
+        compare_output_directories(
+            &turbo_dir,
+            &picard_dir,
+            reference.as_deref(),
+            &turbo_args,
+            cwd,
+        )?
     };
     if outputs.iter().all(|output| output.matched)
         && !outputs.is_empty()
@@ -341,6 +403,7 @@ fn compare_output_directories(
     picard_dir: &Path,
     reference: Option<&str>,
     turbo_args: &[String],
+    cwd: &Path,
 ) -> Result<Vec<OutputComparison>, String> {
     let mut turbo_files = BTreeSet::new();
     let mut picard_files = BTreeSet::new();
@@ -349,6 +412,14 @@ fn compare_output_directories(
 
     let mut all_files: BTreeSet<PathBuf> = turbo_files.union(&picard_files).cloned().collect();
     let command = &turbo_args[0];
+    let index_input = (command == "BuildBamIndex")
+        .then(|| {
+            turbo_args
+                .iter()
+                .find_map(|arg| arg.strip_prefix("INPUT="))
+                .map(|path| cwd.join(path))
+        })
+        .flatten();
     for arg in &turbo_args[1..] {
         let Some((key, raw)) = arg.split_once('=') else {
             continue;
@@ -405,6 +476,18 @@ fn compare_output_directories(
                 detail: "produced by turbo-picard but missing in Picard".to_string(),
                 records_compared: None,
             });
+            continue;
+        }
+        if let Some(bam) = &index_input
+            && rel_display.to_ascii_lowercase().ends_with(".bai")
+        {
+            results.push(compare_index_queries(
+                &turbo_path,
+                &picard_path,
+                bam,
+                bam,
+                &rel_display,
+            )?);
             continue;
         }
         results.push(compare_output_file(
@@ -552,58 +635,46 @@ fn compare_alignment(
         });
     }
 
-    let mut turbo_rec = bam::Record::new();
-    let mut picard_rec = bam::Record::new();
-    let mut compared = 0u64;
+    let mut compared = 0;
+    let diff = compare_record_streams(&mut turbo_reader, &mut picard_reader, &mut compared)?;
+    Ok(OutputComparison {
+        path: rel_display.to_string(),
+        kind: "alignment",
+        matched: diff.is_none(),
+        detail: diff.unwrap_or_else(|| "sort order, contig names and lengths, read groups, ordered records, flags and tags match".to_string()),
+        records_compared: Some(compared),
+    })
+}
 
+fn compare_record_streams(
+    left: &mut impl BamRead,
+    right: &mut impl BamRead,
+    compared: &mut u64,
+) -> Result<Option<String>, String> {
+    let mut a = bam::Record::new();
+    let mut b = bam::Record::new();
     loop {
-        let turbo_next = turbo_reader.read(&mut turbo_rec);
-        let picard_next = picard_reader.read(&mut picard_rec);
-        match (turbo_next, picard_next) {
-            (None, None) => {
-                return Ok(OutputComparison {
-                    path: rel_display.to_string(),
-                    kind: "alignment",
-                    matched: true,
-                    detail: "sort order, contig names and lengths, read groups, ordered records, flags and tags match".to_string(),
-                    records_compared: Some(compared),
-                });
-            }
+        match (left.read(&mut a), right.read(&mut b)) {
+            (None, None) => return Ok(None),
             (Some(Ok(())), Some(Ok(()))) => {
-                if let Some(diff) = compare_bam_records(&turbo_rec, &picard_rec) {
-                    return Ok(OutputComparison {
-                        path: rel_display.to_string(),
-                        kind: "alignment",
-                        matched: false,
-                        detail: format!("record {}: {diff}", compared + 1),
-                        records_compared: Some(compared),
-                    });
+                if let Some(diff) = compare_bam_records(&a, &b) {
+                    return Ok(Some(format!("record {}: {diff}", *compared + 1)));
                 }
-                compared += 1;
+                *compared += 1;
             }
-            (Some(Err(error)), _) => {
-                return Err(format!("failed reading left alignment: {error}"));
-            }
+            (Some(Err(error)), _) => return Err(format!("failed reading left alignment: {error}")),
             (_, Some(Err(error))) => {
                 return Err(format!("failed reading right alignment: {error}"));
             }
             (Some(Ok(())), None) => {
-                return Ok(OutputComparison {
-                    path: rel_display.to_string(),
-                    kind: "alignment",
-                    matched: false,
-                    detail: format!("left file has extra records after {compared}"),
-                    records_compared: Some(compared),
-                });
+                return Ok(Some(format!(
+                    "left file has extra records after {compared}"
+                )));
             }
             (None, Some(Ok(()))) => {
-                return Ok(OutputComparison {
-                    path: rel_display.to_string(),
-                    kind: "alignment",
-                    matched: false,
-                    detail: format!("right file has extra records after {compared}"),
-                    records_compared: Some(compared),
-                });
+                return Ok(Some(format!(
+                    "right file has extra records after {compared}"
+                )));
             }
         }
     }
@@ -789,40 +860,55 @@ fn compare_bai(
     picard_path: &Path,
     rel_display: &str,
 ) -> Result<OutputComparison, String> {
-    let (identical, _) = crate::verify_stream::compare_file_bytes(turbo_path, picard_path)?;
-    if identical {
-        return Ok(OutputComparison {
-            path: rel_display.to_string(),
-            kind: "bai_index",
-            matched: true,
-            detail: "exact BAI byte match".to_string(),
-            records_compared: None,
-        });
+    if let (Some(a), Some(b)) = (sibling_bam(turbo_path), sibling_bam(picard_path)) {
+        return compare_index_queries(turbo_path, picard_path, &a, &b, rel_display);
     }
-    if let (Some(turbo_bam), Some(picard_bam)) = (sibling_bam(turbo_path), sibling_bam(picard_path))
-    {
-        let turbo_counts = indexed_contig_counts(&turbo_bam, turbo_path)?;
-        let picard_counts = indexed_contig_counts(&picard_bam, picard_path)?;
-        let matched = turbo_counts == picard_counts;
-        return Ok(OutputComparison {
-            path: rel_display.to_string(),
-            kind: "bai_index",
-            matched,
-            detail: if matched {
-                "indexed per-contig query counts match".to_string()
-            } else {
-                "indexed per-contig query counts differ".to_string()
-            },
-            records_compared: None,
-        });
-    }
+    let (identical, detail) = crate::verify_stream::compare_file_bytes(turbo_path, picard_path)?;
     Ok(OutputComparison {
         path: rel_display.to_string(),
         kind: "bai_index",
-        matched: false,
-        detail: "BAI bytes differ and no sibling BAM is present to verify indexed queries"
-            .to_string(),
+        matched: identical,
+        detail: format!("{detail}. Both sibling BAMs are required for indexed queries"),
         records_compared: None,
+    })
+}
+
+fn compare_index_queries(
+    left_index: &Path,
+    right_index: &Path,
+    left_bam: &Path,
+    right_bam: &Path,
+    name: &str,
+) -> Result<OutputComparison, String> {
+    let open = |bam: &Path, index: &Path| {
+        bam::IndexedReader::from_path_and_index(bam, index)
+            .map_err(|error| format!("failed opening indexed BAM {}: {error}", bam.display()))
+    };
+    let mut a = open(left_bam, left_index)?;
+    let mut b = open(right_bam, right_index)?;
+    let mut compared = 0;
+    let mut diff = compare_sam_headers(a.header(), b.header());
+    if diff.is_none() {
+        for tid in 0..a.header().target_count() {
+            for reader in [&mut a, &mut b] {
+                reader
+                    .fetch(tid)
+                    .map_err(|e| format!("index query failed for contig {}: {e}", tid + 1))?;
+            }
+            if let Some(issue) = compare_record_streams(&mut a, &mut b, &mut compared)? {
+                diff = Some(format!("query for contig {}: {issue}", tid + 1));
+                break;
+            }
+        }
+    }
+    Ok(OutputComparison {
+        path: name.to_string(),
+        kind: "bai_queries",
+        matched: diff.is_none(),
+        detail: diff.unwrap_or_else(|| {
+            "ordered records returned by whole-contig index queries match".to_string()
+        }),
+        records_compared: Some(compared),
     })
 }
 
@@ -837,29 +923,6 @@ fn sibling_bam(bai_path: &Path) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
-fn indexed_contig_counts(bam_path: &Path, bai_path: &Path) -> Result<Vec<(String, u64)>, String> {
-    let mut reader = bam::IndexedReader::from_path_and_index(bam_path, bai_path)
-        .map_err(|error| format!("failed opening indexed BAM {}: {error}", bam_path.display()))?;
-    let header = reader.header().clone();
-    let mut counts = Vec::new();
-    for tid in 0..header.target_count() {
-        reader
-            .fetch(tid)
-            .map_err(|error| format!("index fetch failed for tid {tid}: {error}"))?;
-        let mut count = 0u64;
-        let mut record = bam::Record::new();
-        while let Some(result) = reader.read(&mut record) {
-            result.map_err(|error| error.to_string())?;
-            count += 1;
-        }
-        counts.push((
-            String::from_utf8_lossy(header.tid2name(tid)).into_owned(),
-            count,
-        ));
-    }
-    Ok(counts)
-}
-
 pub(crate) fn format_verify_human(report: &Value) -> String {
     let command = report["command"].as_str().unwrap_or("unknown");
     let verdict = report["verdict"].as_str().unwrap_or("unknown");
@@ -870,6 +933,14 @@ pub(crate) fn format_verify_human(report: &Value) -> String {
         format!("verdict={verdict}"),
     ];
 
+    if report["mode"] == "demo" {
+        lines.push(
+            "Built-in example · Native MarkDuplicates vs bundled Picard 3.4.0 results".to_string(),
+        );
+    }
+    if let Some(reason) = report["error"].as_str() {
+        lines.push(reason.to_string());
+    }
     if verdict == "unavailable" {
         lines.push(format!(
             "fallback_ready={}",
@@ -939,6 +1010,33 @@ pub(crate) fn format_verify_human(report: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_missing_and_unpaired_outputs_cannot_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        for dir in [&a, &b] {
+            fs::create_dir(dir).unwrap();
+        }
+        let args = [
+            "MarkDuplicates".to_string(),
+            format!("OUTPUT={}", a.join("a.dat").display()),
+            format!("METRICS_FILE={}", a.join("b.txt").display()),
+        ];
+        let check = || compare_output_directories(&a, &b, None, &args, tmp.path()).unwrap();
+        assert_eq!(check().iter().filter(|o| !o.matched).count(), 2);
+        for dir in [&a, &b] {
+            fs::write(dir.join("a.dat"), "identical").unwrap();
+            assert!(check().iter().any(|o| !o.matched));
+        }
+        fs::write(a.join("b.txt"), "identical").unwrap();
+        assert_eq!(check().iter().filter(|o| !o.matched).count(), 1);
+        fs::write(b.join("b.txt"), "identical").unwrap();
+        assert!(check().iter().all(|o| o.matched));
+        fs::write(b.join("extra"), "extra").unwrap();
+        assert!(check().iter().any(|o| !o.matched));
+    }
 
     #[test]
     fn picard_metrics_comparison_ignores_header_comments_and_catches_value_diffs() {

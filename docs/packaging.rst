@@ -38,7 +38,7 @@ as Python wheel scripts:
 
    python3 -m pip install turbo-picard
 
-Version ``0.1.23`` targets Linux x86_64, Linux ARM64 (``manylinux_2_28``),
+Version ``0.1.24`` targets Linux x86_64, Linux ARM64 (``manylinux_2_28``),
 macOS Intel, and Apple Silicon wheels plus a source distribution. Earlier
 versions (``0.1.18`` through ``0.1.21``) had no Linux ARM64 wheel because
 the manylinux2014 cross image's GCC 4.8 was too old for libdeflate. Publishing
@@ -55,7 +55,7 @@ Bioconda accepted the `initial recipes
 <https://github.com/bioconda/bioconda-recipes/pull/65922>`_ on 4 October 2026.
 The channel indexes checked on 25 October list version ``0.1.15`` of the main
 package for Linux x86_64/ARM64 and macOS Intel/Apple Silicon. Use PyPI or the
-versioned container when the task requires ``0.1.23``. The `combined recipe update
+versioned container when the task requires ``0.1.24``. The `combined recipe update
 <https://github.com/bioconda/bioconda-recipes/pull/72127>`_ is open upstream;
 its presence does not establish channel publication.
 
@@ -140,8 +140,8 @@ on the package index.
 Container image
 ---------------
 
-The versioned ``0.1.23`` container publication target is
-``ghcr.io/dnncha/turbo-picard:0.1.23``. For digest pinning, use the immutable
+The versioned ``0.1.24`` container publication target is
+``ghcr.io/dnncha/turbo-picard:0.1.24``. For digest pinning, use the immutable
 digest reported by the successful container publishing workflow.
 It contains both ``turbo-picard`` and the ``picard`` shim, with
 ``turbo-picard`` as the container entrypoint. Use the release tag or digest for
@@ -150,7 +150,7 @@ without a Conda solve.
 
 .. code-block:: bash
 
-   docker run --rm ghcr.io/dnncha/turbo-picard:0.1.23 --version
+   docker run --rm ghcr.io/dnncha/turbo-picard:0.1.24 --version
 
 The container publication workflow supports manual dispatch for operational
 convenience, but it fails before GHCR login unless the selected ref is the
@@ -210,7 +210,7 @@ the immutable tagged archive:
 
    python3 tools/bioconda_release_preflight.py
    python3 tools/prepare_bioconda_release.py \
-     --archive ~/Downloads/turbo-picard-0.1.23.tar.gz
+     --archive ~/Downloads/turbo-picard-0.1.24.tar.gz
 
 The preflight command summarizes the checks that are already green and calls out
 the expected wait state while the recipes still use ``source.path`` or a source
@@ -224,8 +224,8 @@ version, contains the expected release files, and carries the citation,
 benchmark, and real-data metadata used by the PR body. If the digest was
 computed elsewhere, pass it with ``--sha256`` only when it came from the
 downloaded GitHub source archive. That fallback skips archive filename and
-content validation. For ``0.1.23``, use ``turbo-picard-0.1.23.tar.gz`` or
-GitHub's ``v0.1.23.tar.gz``.
+content validation. For ``0.1.24``, use ``turbo-picard-0.1.24.tar.gz`` or
+GitHub's ``v0.1.24.tar.gz``.
 
 Then run the release checks:
 

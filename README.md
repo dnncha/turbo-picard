@@ -4,17 +4,64 @@
 [![PyPI](https://img.shields.io/pypi/v/turbo-picard.svg)](https://pypi.org/project/turbo-picard/)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.20541927.svg)](https://doi.org/10.5281/zenodo.20541927)
 
-**Native Rust implementations of 35 Picard commands, plus 7 Turbo Picard utilities, with Picard-checked outputs, `KEY=VALUE` and GATK4 `--kebab-case` flags, and transparent fallback to upstream Picard for the remaining 86 commands.**
+**Run 35 Picard commands in Rust and check the results before changing a workflow.** Keep Picard `KEY=VALUE` or GATK4 `--kebab-case` flags. Seven utilities help you check support, compare outputs and run trials. The other 86 Picard commands require upstream Java Picard.
 
 <a href="https://turbo-picard.readthedocs.io/en/latest/evidence/"><picture><source media="(max-width: 700px)" srcset="https://raw.githubusercontent.com/dnncha/turbo-picard/main/docs/site/assets/competitor-card-mobile.png"><img src="https://raw.githubusercontent.com/dnncha/turbo-picard/main/docs/site/assets/competitor-card.png" width="100%" alt="Turbo Picard MarkDuplicates and 4x GRCh38 WGS timings and memory against Picard, Riker, FastDup, and samtools." ></picture></a>
 
 [Documentation](https://turbo-picard.readthedocs.io/en/latest/) · [Command coverage](https://turbo-picard.readthedocs.io/en/latest/commands/) · [Compare alternatives](https://turbo-picard.readthedocs.io/en/latest/compare/) · [Evaluate on your data](https://turbo-picard.readthedocs.io/en/latest/evaluate/) · [Bunsen](https://bunsen.science)
 
+## Quick Start
+
+Install in a separate environment so the bundled `picard` shim stays off your usual path. Try the built-in check on Linux or macOS with no Java or sample data.
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install turbo-picard==0.1.24
+turbo-picard verify --demo --report-dir first-check
+```
+
+Open **`first-check/report.html`**. This runs native MarkDuplicates and checks three synthetic reads and their metrics against saved Picard 3.4.0 output. Use a new report directory for every run.
+
+### Compare files you already have
+
+```bash
+turbo-picard verify --files native.bam picard.bam \
+  --files native.metrics.txt picard.metrics.txt --report-dir review
+```
+
+The check runs locally, without Java or a rerun of either workflow. It compares ordered alignment records and selected header fields, then metrics and histograms at printed precision. Add `--bytewise` for an exact byte comparison. See [comparison rules and limits](https://turbo-picard.readthedocs.io/en/latest/parity.html#verify-output-checks).
+
+| Report | What to use it for |
+| --- | --- |
+| `report.html` | Read the outcome and scope of each check offline. |
+| `summary.md` | Review a redacted summary for a pull request. |
+| `junit.xml` | Import pass, mismatch and execution errors into CI. |
+| `private.json` | Find the first difference by record, field, line or byte. Keep this file and stderr private. |
+
+Exit codes are **0** for a pass, **1** for a difference or failed run, and **2** for an invalid or unavailable comparison. Review counts, platform and timing before sharing. A pass is specific to the files and comparison rules listed.
+
+### Run both tools on one input
+
+With Java on your path, point `PICARD_JAR` at the upstream JAR. The native run cannot delegate. The two commands write into separate temporary directories.
+
+```bash
+PICARD_JAR=/opt/picard/picard.jar turbo-picard verify --report-dir trial \
+  SortSam I=sample.bam O=sorted.bam SO=coordinate
+```
+
+For a pinned container or a local source build, use either command below.
+
+```bash
+docker run --rm ghcr.io/dnncha/turbo-picard:0.1.24 --version
+cargo install --locked --path crates/turbo-picard-cli --bin turbo-picard --bin picard
+```
+
 ---
 
 ## How fast is Turbo Picard?
 
-Most bioinformatics pipelines pay a heavy tax in **JVM startup**, **Java heap bloat**, and **repeated BAM/CRAM decompression passes**. Turbo Picard removes the JVM on native paths, streams directly through HTSlib/libdeflate, uses bounded external sorting, and validates outputs against Picard 3.4.0 and 3.5.0 in CI.
+The balance between JVM startup, compression, disk I/O and processing changes with input size. Turbo Picard removes the JVM on native paths, streams directly through HTSlib/libdeflate, uses bounded external sorting, and validates outputs against Picard 3.4.0 and 3.5.0 in CI.
 
 **Bold** marks the #1 result in each benchmark group below.
 
@@ -66,7 +113,7 @@ Linux x86_64 · **1 pinned CPU** · BAM compression level 5 ([`benchmarks/markdu
 
 `samtools markdup` requires query-grouped `fixmate -m` and coordinate sorting, so its timer includes those preparation stages from a coordinate-sorted BAM. Only Turbo Picard matches Picard 3.4.0 on all flags, tags, metrics, and histograms.
 
-### 3. Latest `main` core speedups (PR #76, Apple M5 vs prior `main` and Picard 3.4.0)
+### 3. Historical core speedups (PR #76, Apple M5 vs prior `main` and Picard 3.4.0)
 
 Paired warm-cache medians (1 warmup + 3 repeats) on Apple M5 comparing [`main`](https://github.com/dnncha/turbo-picard/pull/76) against pre-PR #76 `main` and Picard 3.4.0, as reported in the PR. The raw runs, input hashes and exact options were not retained, so treat these as indicative until a benchmark bundle is checked in:
 
@@ -83,29 +130,9 @@ Paired warm-cache medians (1 warmup + 3 repeats) on Apple M5 comparing [`main`](
 
 ---
 
-## Quick Start
-
-Install from PyPI (Linux x86_64 & ARM64, macOS Intel & Apple Silicon, or source build):
-
-```bash
-python3 -m pip install turbo-picard==0.1.23
-```
-
-Or run the container:
-
-```bash
-docker run --rm ghcr.io/dnncha/turbo-picard:0.1.23 --version
-```
-
-Or build from source:
-
-```bash
-cargo install --locked --path crates/turbo-picard-cli --bin turbo-picard --bin picard
-```
-
 ### Keep upstream Picard as automatic fallback
 
-`turbo-picard` runs natively when a command and its options fall inside its documented native scope (**42 commands**: 13 full-scope, 29 scoped-native), and forwards the remaining **86 commands** (or unsupported flags) to upstream Picard when configured:
+`turbo-picard` runs natively when a command and its options fall inside its documented native scope (35 Picard commands and seven utilities), and forwards the remaining **86 commands** (or unsupported flags) to upstream Picard when configured:
 
 ```bash
 mamba create -n turbo-picard -c conda-forge -c bioconda \
@@ -124,16 +151,12 @@ Installing from PyPI currently gives you both commands:
 Use the explicit `turbo-picard` command while testing. Switch a pipeline task only after verifying outputs on a representative input:
 
 ```bash
-# Check environment and fallback readiness
 turbo-picard doctor
 
-# Print the exact side-by-side comparison contract before editing a workflow
 turbo-picard trial MarkDuplicates I=input.bam O=marked.bam M=metrics.txt
 
-# Run an isolated side-by-side Picard verification without touching workspace paths
 turbo-picard verify --shareable-report MarkDuplicates I=input.bam O=marked.bam M=metrics.txt
 
-# Enforce native execution (fail instead of delegating to Java)
 TURBO_PICARD_REQUIRE_NATIVE=1 turbo-picard MarkDuplicates \
   I=input.bam O=marked.bam M=metrics.txt
 ```
@@ -255,7 +278,7 @@ Real-data evidence lives in `benchmarks/real-data/` and records pinned input sou
 
 ## Packaging Status & Citation
 
-- **Release:** The current source release is `0.1.23` on [GitHub Releases](https://github.com/dnncha/turbo-picard/releases/tag/v0.1.23) and [PyPI](https://pypi.org/project/turbo-picard/0.1.23/) (Linux x86_64, Linux ARM64 `manylinux_2_28`, macOS Intel, and Apple Silicon wheels, plus sdist). See [`CHANGELOG.md`](CHANGELOG.md) for release notes and [`website/assets/distribution-status.json`](website/assets/distribution-status.json) for observed build checksums.
+- **Release:** The current source release is `0.1.24` on [GitHub Releases](https://github.com/dnncha/turbo-picard/releases/tag/v0.1.24) and [PyPI](https://pypi.org/project/turbo-picard/0.1.24/) (Linux x86_64, Linux ARM64 `manylinux_2_28`, macOS Intel, and Apple Silicon wheels, plus sdist). See [`CHANGELOG.md`](CHANGELOG.md) for release notes and [`website/assets/distribution-status.json`](website/assets/distribution-status.json) for observed build checksums.
 - **Bioconda:** Accepted [initial recipes](https://github.com/bioconda/bioconda-recipes/pull/65922) on 4 October 2026 (`0.1.15` in Bioconda indexes on 25 October; combined update open upstream in [#72127](https://github.com/bioconda/bioconda-recipes/pull/72127)). [`turbo-picard-full`](packaging/bioconda/turbo-picard-full/README.md) documents the combined `turbo-picard + picard + openjdk` recipe.
 - **Citation:** Cite the archived `turbo-picard` release you used via [`CITATION.cff`](CITATION.cff) (DOI `10.5281/zenodo.20541927`). Cite benchmark and validation inputs separately with immutable source URLs, commits or accessions, and input SHA-256 hashes. Docs live in [`docs/`](docs/); JOSS submission notes are in [`docs/joss-submission.rst`](docs/joss-submission.rst).
 

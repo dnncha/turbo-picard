@@ -12,6 +12,53 @@ not just a command line. If a faster replacement changes duplicate flags,
 metrics tables, FASTQ pairing, validation status, or sidecar files in a way the
 workflow depends on, the speedup is not useful.
 
+.. _verify-output-checks:
+
+How ``verify`` checks outputs
+-----------------------------
+
+``turbo-picard verify --files LEFT RIGHT`` compares existing files. Repeat
+``--files`` for each pair, in the order you want them listed. Include the
+reference FASTA with ``--reference`` for CRAM. Use ``--bytewise`` to require
+identical bytes across every pair, including compression and metadata.
+File mode rejects directories, missing paths and two names for the same file.
+
+``turbo-picard verify COMMAND ...`` runs each program with its own output
+directory. Inputs are shared. Specify reusable input paths. A failed native
+run skips Picard. The timing ratio appears in private JSON only after all
+outputs pass and is a single observation. The command compares generated
+files, including sidecars. Missing outputs fail the check. Standard output
+is compared byte for byte for supported commands without file outputs.
+
+The default rules are specific to ``verify``. The saved studies below use
+their own named comparators and can reach a different verdict.
+
+* **SAM, BAM and CRAM** require the same sort order, ordered sequence names
+  and lengths, read groups, and record order. The check includes read names,
+  flags, positions, mapping qualities, CIGARs, mate fields, insert sizes,
+  sequence, qualities and typed tags. Tag order may differ. The ``PG`` tag
+  on a read counts. Header program lines and other header fields outside
+  the listed scope are excluded. Equal-coordinate ties in a different order
+  can produce a mismatch.
+* **Metrics** compare classes, column headings, values and histograms in
+  order, at the exact printed precision. Comment lines and blanks are
+  ignored. VCF comparisons ignore ``##fileDate=``, ``##commandline=``
+  and ``##Picard`` lines. Other retained lines must agree in order.
+* **BAI** uses full-contig queries when both sibling BAMs are present or
+  when checking a ``BuildBamIndex`` run. It compares records, including
+  flags and tags, in query order. Unplaced reads and arbitrary subregions
+  fall outside this check. With no BAM pair it compares the index bytes.
+* **PDF** checks only the start and end markers. Inspect the chart separately.
+  Other gzip streams compare all decompressed bytes, including later members.
+  Remaining files compare byte for byte. Compressed outputs can produce
+  different MD5 sidecars even when alignment checks pass.
+* **A pass is an equality result within these rules.** Check file validity,
+  downstream behavior and performance separately. The comparison stops at the
+  first difference in each pair. Record, retained-line and column numbers start
+  at one. Byte offsets start at zero. Counts exclude the first mismatching row.
+
+See :doc:`quickstart` for the offline example, report privacy and CI exit codes.
+
 What Gets Compared
 ------------------
 
