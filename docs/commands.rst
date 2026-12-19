@@ -141,7 +141,7 @@ Accelerated command status:
 * ``CollectQualityYieldMetrics``: ``native``
 * ``CollectRnaSeqMetrics``: ``partial-native`` for refFlat RNA-seq metrics,
   multi-level accumulation, ribosomal intervals, strand specificity, 5'/3'
-  normalized coverage histogram, and chart PDF summaries.
+  normalized coverage histogram, and a lightweight PDF of up to four coverage curves.
 * ``CollectSamErrorMetrics``: ``partial-native`` for error, indel-error, and
   overlapping-read error calculators across the 26 default stratifiers, custom
   directives, intervals, and ``MAX_LOCI``; VCF filtering and downsampling remain

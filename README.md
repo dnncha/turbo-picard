@@ -43,10 +43,10 @@ Exit codes are **0** for a pass, **1** for a difference or failed run, and **2**
 
 ### Run both tools on one input
 
-With Java on your path, point `PICARD_JAR` at the upstream JAR. The native run cannot delegate. The two commands write into separate temporary directories.
+With Java on your path, point `PICARD_JAR` at the upstream JAR. Use `--expect-picard` to require the installed release you intend to compare. If the reported version differs or is unreadable, verification exits 2 before either workload starts. The native run cannot delegate. The two commands write into separate temporary directories.
 
 ```bash
-PICARD_JAR=/opt/picard/picard.jar turbo-picard verify --report-dir trial \
+PICARD_JAR=/opt/picard/picard.jar turbo-picard verify --expect-picard 3.4.0 --report-dir trial \
   SortSam I=sample.bam O=sorted.bam SO=coordinate
 ```
 
@@ -189,7 +189,7 @@ claude mcp add turbo-picard -- turbo-picard mcp
 ## When To Stay With Picard
 
 - You need a command or option outside the documented native scope and cannot configure upstream Picard fallback.
-- You require Picard's full R-rendered chart PDFs rather than checked metrics text (`CollectBaseDistributionByCycle`, `CollectGcBiasMetrics`, `CollectInsertSizeMetrics`, `MeanQualityByCycle`, `QualityScoreDistribution` emit lightweight PDF summaries).
+- You require Picard's full R-rendered chart PDFs rather than checked metrics text (`CollectBaseDistributionByCycle`, `CollectGcBiasMetrics`, `CollectInsertSizeMetrics`, `MeanQualityByCycle`, `QualityScoreDistribution` emit lightweight PDF plots of measured values).
 - You have not verified required flags, sidecars, metrics, exit codes, and downstream tools on a representative shard of your own data.
 
 ## Documentation & Workflow Integration
@@ -219,7 +219,7 @@ The saved public benchmark suite compares native `turbo-picard` commands against
 
 Summary: `32/32 PASS`; `272.12x` top speedup: `NormalizeFasta`; `22.88x` floor speedup: `SetNmMdAndUqTags`; `99.51x` median speedup; `84.52x` geometric mean speedup.
 
-Benchmark details, scope notes, real-data evidence, and reproduction commands are in the [benchmark docs](https://turbo-picard.readthedocs.io/en/latest/benchmarks.html). The [parity guide](https://turbo-picard.readthedocs.io/en/latest/parity.html) explains what the comparisons do and do not prove. For `CollectBaseDistributionByCycle`, `CollectGcBiasMetrics`, `CollectInsertSizeMetrics`, `MeanQualityByCycle`, and `QualityScoreDistribution`, metrics text is the parity target; chart outputs are lightweight PDF summaries, not Picard-equivalent rendered plots.
+Benchmark details, scope notes, real-data evidence, and reproduction commands are in the [benchmark docs](https://turbo-picard.readthedocs.io/en/latest/benchmarks.html). The [parity guide](https://turbo-picard.readthedocs.io/en/latest/parity.html) explains what the comparisons do and do not prove. For `CollectBaseDistributionByCycle`, `CollectGcBiasMetrics`, `CollectInsertSizeMetrics`, `MeanQualityByCycle`, and `QualityScoreDistribution`, metrics text is the parity target. The lightweight PDF charts use native vector graphics. They differ from Picard's R plots. `verify` checks only the PDF start and end markers by default. Inspect the chart and compare the underlying tables.
 
 Saved benchmark run:
 

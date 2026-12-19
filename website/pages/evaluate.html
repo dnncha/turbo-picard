@@ -38,9 +38,9 @@
 <div id="file-command">{{EXISTING_FILES}}</div>
 <p class="fine">Run the command in your shell. Relative paths start in the directory where you run it. Use full paths in place of <code>~</code> or shell variables.</p>
 <h2 id="run-both">Run both programs on one input</h2>
-<p>Set <code>PICARD_JAR</code> to the upstream JAR and make Java available. The native run cannot fall back to Picard. When it succeeds the second run uses upstream Picard. Allow enough scratch space for both outputs.</p>
+<p>Set <code>PICARD_JAR</code> to the upstream JAR and make Java available. Change <code>--expect-picard</code> to the release you intend to test. If the version check fails, neither workload starts. The native run cannot fall back to Picard. When it succeeds the second run uses upstream Picard. Allow enough scratch space for both outputs.</p>
 <div class="codebox"><div class="codebar"><span>Shell · one input</span><button type="button" data-copy data-copy-kind="command" disabled>Copy command</button></div><pre tabindex="0"><code>PICARD_JAR=/opt/picard/picard.jar \
-  turbo-picard verify --report-dir sort-check \
+  turbo-picard verify --expect-picard {{PICARD_VERSION}} --report-dir sort-check \
   SortSam I=sample.bam O=sorted.bam SO=coordinate</code></pre><span class="copy-status" role="status" aria-atomic="true"></span></div>
 <p>Each program writes into its own temporary directory. The report remains after the temporary outputs are removed. To keep both sets of files, use the <a href="#builder">retained trial</a> below.</p>
 <h2 id="reports">Read the reports</h2>

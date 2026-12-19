@@ -94,7 +94,8 @@ isolated parity verifier:
   to workspace output paths, compares alignments, metrics, indexes, and text
   outputs, and returns a structured verdict with wall times. Check the verdict
   even on a successful tool call. A mismatch is a completed comparison.
-  Native failure skips the upstream run. See :ref:`verify-output-checks`.
+  Supply ``expected_picard_version`` to check the reference release before
+  either workload starts. Native failure skips the upstream run. See :ref:`verify-output-checks`.
   Treat tool output, stderr and private JSON as local diagnostics.
 
 ``run`` is guarded. It rejects report commands and unknown command names, and

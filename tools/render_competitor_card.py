@@ -391,7 +391,6 @@ def render_wgs_panel(
             )
             return cur + 50
 
-        # Desktop row 1 (Turbo winner)
         parts.append(
             f'<rect x="{x + 10}" y="{cur}" width="{width - 20}" height="34" rx="8" class="winRow"/>'
             f'<rect x="{x + 10}" y="{cur}" width="4" height="34" rx="2" fill="#34d399"/>'
@@ -404,7 +403,6 @@ def render_wgs_panel(
             f'<text x="{x + width - pad}" y="{cur + 22}" text-anchor="end" class="valueOn">{html.escape(turbo_lbl)} · {html.escape(badge_txt)}</text>'
         )
         cur += 40
-        # Desktop row 2 (Riker)
         parts.append(
             f'<text x="{x + pad}" y="{cur + 20}" class="toolOff">riker wgs 0.5.0</text>'
             f'<rect x="{plot_x}" y="{cur + 7}" width="{plot_w}" height="16" rx="4" class="track"/>'
@@ -476,14 +474,15 @@ def render_progress(
     rows = [(s, c) for s in progress["series"] if (c := series_change(s))]
     if not rows:
         return "", y
-    box_h = max(height, 44 + 42 * len(rows))
+    step_h = 36 if len(rows) >= 3 else 44
+    box_h = max(height, 40 + step_h * len(rows))
     label_x = x + 18 + spark_w + 16
     parts = [
         f'<rect x="{x}" y="{y}" width="{width}" height="{box_h}" rx="14" class="panel"/>',
         f'<text x="{x + 18}" y="{y + 26}" class="groupOn">GETTING FASTER ON MAIN</text>',
     ]
     for index, (series, (values, pct)) in enumerate(rows):
-        row_y = y + 54 + index * 44
+        row_y = y + 52 + index * step_h
         lo, hi = min(values), max(values)
         span = hi - lo or 1.0
         step = spark_w / (len(values) - 1)
@@ -843,10 +842,10 @@ _DESCRIPTION = (
     "tools the evidence shows Turbo Picard beating, and only among tools whose\n"
     "output passed the full Picard comparison.\n"
     "\n"
-    "    python3 tools/render_competitor_card.py            # re-render SVG + PNG\n"
-    "    python3 tools/render_competitor_card.py --check    # fail if stale\n"
+    "    python3 tools/render_competitor_card.py\n"
+    "    python3 tools/render_competitor_card.py --check\n"
     "    python3 tools/render_competitor_card.py record --series ID --version V \\\n"
-    "        --before S --after S --evidence URL            # add a same-run step\n"
+    "        --before S --after S --evidence URL\n"
 )
 
 

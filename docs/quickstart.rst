@@ -64,8 +64,12 @@ temporary directories. Reserve scratch space for two copies of the output.
 
 .. code-block:: bash
 
-   PICARD_JAR=/opt/picard/picard.jar turbo-picard verify --report-dir sort-check \
+   PICARD_JAR=/opt/picard/picard.jar turbo-picard verify --expect-picard 3.4.0 --report-dir sort-check \
      SortSam I=sample.bam O=sorted.bam SO=coordinate
+
+Set ``--expect-picard`` to the release you intend to test. A missing or
+different reported version stops both workloads with exit code 2.
+Without this option the reference version is unchecked.
 
 Read the **scope** of each check in ``report.html``. On a difference, inspect
 ``private.json`` locally. It can contain paths, arguments, table values and error

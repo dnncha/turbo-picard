@@ -47,6 +47,22 @@
           "evidence": "benchmarks/review-evidence/2026-10-25/bounded.json.gz"
         }
       ]
+    },
+    {
+      "id": "verify-alignment-replay",
+      "label": "Verify, synthetic 2M",
+      "short_label": "Verify, synthetic 2M",
+      "baseline": "0.1.23",
+      "protocol": "2 threads, fixed 0.1.23 peer, uncompressed sorted BAM, one warmup, five alternating repeats on Colab CPU",
+      "steps": [
+        {
+          "date": "2026-12-19",
+          "version": "41c03c11",
+          "before": 5.671036,
+          "after": 3.383357,
+          "evidence": "benchmarks/verification-io/2026-12-19-colab.json"
+        }
+      ]
     }
   ]
 }

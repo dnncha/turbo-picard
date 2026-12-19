@@ -102,7 +102,7 @@ commands:
   - name: CollectBaseDistributionByCycle
     status: partial-native
     parity_script: tools/verify_basic_collectbasedistributionbycycle_parity.sh
-    native_scope: Base percentage by cycle metrics and lightweight PDF chart artifact for common SAM/BAM/CRAM inputs with REFERENCE_SEQUENCE for CRAM paths.
+    native_scope: Base percentage by cycle metrics and lightweight PDF plot drawn from the metrics for common SAM/BAM/CRAM inputs with REFERENCE_SEQUENCE for CRAM paths.
     fallback_scope: Advanced charting semantics and unsupported Picard options should use fallback.
   - name: CollectDuplicateMetrics
     status: fallback-only
@@ -111,7 +111,7 @@ commands:
   - name: CollectGcBiasMetrics
     status: partial-native
     parity_script: tools/verify_basic_collectgcbiasmetrics_parity.sh
-    native_scope: "GC-bias detail, summary, optional duplicate-filtered metrics, and lightweight PDF chart artifact for reference-backed SAM/BAM/CRAM runs."
+    native_scope: "GC-bias detail, summary, optional duplicate-filtered metrics, and lightweight PDF plot drawn from the metrics for reference-backed SAM/BAM/CRAM runs."
     fallback_scope: Bisulfite mode and unsupported accumulation/window options should use upstream Picard.
   - name: CollectHiSeqXPfFailMetrics
     status: fallback-only
@@ -137,7 +137,7 @@ commands:
   - name: CollectInsertSizeMetrics
     status: partial-native
     parity_script: tools/verify_basic_collectinsertsizemetrics_parity.sh
-    native_scope: "Insert-size metrics and histograms for SAM/BAM/CRAM with REFERENCE_SEQUENCE for CRAM paths, including Picard-style second-of-pair collection, orientation-separated FR/RF/TANDEM rows, minimum-pct filtering, DEVIATIONS-based histogram trimming, lightweight PDF chart artifact, duplicate inclusion, minimum-pct alias, accumulation by sample/library/RG, and GATK NA12878 mitochondrial real-data parity."
+    native_scope: "Insert-size metrics and histograms for SAM/BAM/CRAM with REFERENCE_SEQUENCE for CRAM paths, including Picard-style second-of-pair collection, orientation-separated FR/RF/TANDEM rows, minimum-pct filtering, DEVIATIONS-based histogram trimming, lightweight PDF plot drawn from the metrics, duplicate inclusion, minimum-pct alias, accumulation by sample/library/RG, and GATK NA12878 mitochondrial real-data parity."
     fallback_scope: Unsupported histogram/chart options and unsupported accumulation modes should use upstream Picard.
   - name: CollectJumpingLibraryMetrics
     status: fallback-only
@@ -172,7 +172,7 @@ commands:
   - name: CollectRnaSeqMetrics
     status: partial-native
     parity_script: tools/verify_basic_collectrnaseqmetrics_parity.sh
-    native_scope: "Core RNA-seq metrics, multi-level ALL_READS/SAMPLE/LIBRARY/READ_GROUP accumulation, ribosomal interval counting, strand specificity (NONE/FIRST/SECOND_READ_TRANSCRIPTION_STRAND), 5'/3' normalized transcript coverage histogram, and lightweight chart PDF for coordinate-sorted BAM/CRAM inputs with UCSC refFlat models."
+    native_scope: "Core RNA-seq metrics, multi-level ALL_READS/SAMPLE/LIBRARY/READ_GROUP accumulation, ribosomal interval counting, strand specificity (NONE/FIRST/SECOND_READ_TRANSCRIPTION_STRAND), 5'/3' normalized transcript coverage histogram, and lightweight PDF plot of up to four coverage curves for coordinate-sorted BAM/CRAM inputs with UCSC refFlat models."
     fallback_scope: "Text SAM inputs, multi-interval-only flags, and unsupported advanced options should use upstream Picard."
   - name: CollectRrbsMetrics
     status: fallback-only
@@ -397,7 +397,7 @@ commands:
   - name: MeanQualityByCycle
     status: partial-native
     parity_script: tools/verify_basic_meanqualitybycycle_parity.sh
-    native_scope: "Mean quality by cycle metrics and lightweight PDF chart artifact for SAM/BAM/CRAM with REFERENCE_SEQUENCE for CRAM paths, including reverse-strand cycle handling and original qualities."
+    native_scope: "Mean quality by cycle metrics and lightweight PDF plot drawn from the metrics for SAM/BAM/CRAM with REFERENCE_SEQUENCE for CRAM paths, including reverse-strand cycle handling and original qualities."
     fallback_scope: Unsupported Picard charting and options should use fallback.
   - name: MergeBamAlignment
     status: fallback-only
@@ -433,7 +433,7 @@ commands:
   - name: QualityScoreDistribution
     status: partial-native
     parity_script: tools/verify_basic_qualityscoredistribution_parity.sh
-    native_scope: "Quality histogram metrics and lightweight PDF chart artifact for SAM/BAM/CRAM with REFERENCE_SEQUENCE for CRAM paths, including original-quality handling."
+    native_scope: "Quality histogram metrics and lightweight PDF plot drawn from the metrics for SAM/BAM/CRAM with REFERENCE_SEQUENCE for CRAM paths, including original-quality handling."
     fallback_scope: Unsupported Picard charting and options should use fallback.
   - name: RenameSampleInVcf
     status: fallback-only

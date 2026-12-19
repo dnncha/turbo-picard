@@ -96,6 +96,7 @@ the changelog, add a regression fixture and update the compatibility
 report.
 
 Known differences must be public before execution. Current examples
-include lightweight PDF chart artifacts rather than Picard-equivalent
-rendered plots for some chart-producing metrics commands, and
-partial-native scopes whose advanced options remain delegated.
+include lightweight PDF charts drawn from the reported metrics. Their layout
+differs from Picard's R plots. The default PDF check examines only the start
+and end markers. Compare the tables and inspect the plots separately.
+Some partial-native commands delegate advanced options.
