@@ -30,7 +30,7 @@ Both recipes point at the immutable `v0.1.25` source archive on GitHub:
 
 - URL: `https://github.com/dnncha/turbo-picard/archive/refs/tags/v0.1.25.tar.gz`
 Archive SHA-256:
-`<github-v0.1.25-source-archive-sha256>`
+`36afb5c8a5f984bbd61c56a40600cb3fd242bdaf15f5f9ff4ac544997156ef79`
 
 ## Evidence
 
