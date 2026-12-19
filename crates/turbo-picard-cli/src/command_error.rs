@@ -128,6 +128,7 @@ mod tests {
         ("main.rs", include_str!("main.rs")),
         ("mcp.rs", include_str!("mcp.rs")),
         ("mcp_verify.rs", include_str!("mcp_verify.rs")),
+        ("charts.rs", include_str!("charts.rs")),
         ("verify_stream.rs", include_str!("verify_stream.rs")),
         ("verify_report.rs", include_str!("verify_report.rs")),
         ("reference_cache.rs", include_str!("reference_cache.rs")),
