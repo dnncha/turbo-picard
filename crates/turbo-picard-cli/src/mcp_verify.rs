@@ -1,18 +1,17 @@
 use crate::agent_contract;
 use crate::command_error::CommandError;
 use crate::mcp::{
-    Captured, REPORT_SUBCOMMANDS, args_field, required_command, run_self, string_field, tail,
+    OUTPUT_TAIL_BYTES, REPORT_SUBCOMMANDS, args_field, required_command, string_field, tail,
 };
-use flate2::read::MultiGzDecoder;
 use rust_htslib::bam::{self, Read as BamRead};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
-use std::io::Read as IoRead;
+use std::io::{Read as IoRead, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
-use std::time::Instant;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 use turbo_picard_core::hts_io;
 use turbo_picard_core::picard_args::{ParsedPicardArg, parse_picard_args_for_command};
 
@@ -36,9 +35,13 @@ pub(crate) fn run_verify_report(
     if REPORT_SUBCOMMANDS.contains(&command) {
         return Err(format!("{command} is a report; call its own tool instead of verify").into());
     }
-    if crate::command_matrix_entry(command).is_none()
-        && !crate::is_picard_reference_command(command)
-    {
+    if crate::command_catalog::find_native(command).is_none() {
+        if crate::is_picard_reference_command(command) {
+            return Err(format!(
+                "{command} requires upstream Picard. There is no native implementation to compare."
+            )
+            .into());
+        }
         return Err(CommandError::unsupported_command(command));
     }
     let parsed = parse_picard_args_for_command(command, args)
@@ -46,107 +49,168 @@ pub(crate) fn run_verify_report(
     if !cwd.is_dir() {
         return Err(format!("cwd is not a directory: {}", cwd.display()).into());
     }
+    let mut report = json!({
+        "schema_version": 1,
+        "mode": "run",
+        "turbo_picard_version": env!("CARGO_PKG_VERSION"),
+        "command": command,
+        "require_native": true,
+        "outputs": [],
+    });
     let Some(upstream) = crate::resolve_upstream_picard_for_verification()
         .filter(|cmd| crate::fallback_program_available(cmd))
     else {
-        return Ok((
-            json!({
-                "command": command,
-                "verdict": "unavailable",
-                "fallback_ready": false,
-                "fallback_install_hint": crate::fallback_install_hint(),
-            }),
-            true,
-        ));
+        report["verdict"] = json!("unavailable");
+        report["fallback_ready"] = json!(false);
+        report["fallback_install_hint"] = json!(crate::fallback_install_hint());
+        return Ok((report, true));
     };
 
     let tempdir = tempfile::tempdir()
         .map_err(|error| format!("failed to create verification directory: {error}"))?;
-    let turbo_dir = tempdir.path().join("turbo");
-    let picard_dir = tempdir.path().join("picard");
-    fs::create_dir_all(&turbo_dir)
-        .map_err(|error| format!("failed to create turbo temp dir: {error}"))?;
-    fs::create_dir_all(&picard_dir)
-        .map_err(|error| format!("failed to create picard temp dir: {error}"))?;
-
+    let root = tempdir
+        .path()
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let turbo_dir = root.join("turbo");
+    let picard_dir = root.join("picard");
     let (turbo_args, picard_args) =
         build_isolated_invocations(command, &parsed, &turbo_dir, &picard_dir)?;
+    let stdout_only = !turbo_args.iter().any(|arg| {
+        arg.split_once('=')
+            .is_some_and(|(key, _)| agent_contract::is_output_argument(command, key))
+    });
 
-    let turbo_started = Instant::now();
-    let turbo_captured = run_self(&turbo_args, Some(cwd), true)?;
-    let turbo_elapsed = turbo_started.elapsed();
+    let mut native = Command::new(env::current_exe().map_err(|error| error.to_string())?);
+    native
+        .env("TURBO_PICARD_REQUIRE_NATIVE", "1")
+        .env_remove("TURBO_PICARD_FALLBACK_COMMAND");
+    let turbo = run_captured(native, &turbo_args, cwd, "turbo-picard", stdout_only)?;
+    report["turbo"] = turbo.summary();
+    if turbo.exit_code != 0 {
+        report["verdict"] = json!("turbo_failed");
+        report["picard"] = json!({"skipped": true});
+        return Ok((report, true));
+    }
 
-    let picard_started = Instant::now();
-    let picard_captured = run_upstream_captured(&upstream, &picard_args, cwd)?;
-    let picard_elapsed = picard_started.elapsed();
-
-    let turbo_ms = u64::try_from(turbo_elapsed.as_millis()).unwrap_or(u64::MAX);
-    let picard_ms = u64::try_from(picard_elapsed.as_millis()).unwrap_or(u64::MAX);
-    let speedup = if turbo_elapsed.as_secs_f64() > 0.0 {
-        Some((picard_elapsed.as_secs_f64() / turbo_elapsed.as_secs_f64() * 100.0).round() / 100.0)
-    } else {
-        None
-    };
-
-    if turbo_captured.exit_code != 0 || picard_captured.exit_code != 0 {
-        let verdict = match (
-            turbo_captured.exit_code != 0,
-            picard_captured.exit_code != 0,
-        ) {
-            (true, true) => "both_failed",
-            (true, false) => "turbo_failed",
-            (false, true) => "picard_failed",
-            (false, false) => unreachable!(),
-        };
-        let report = json!({
-            "command": command,
-            "verdict": verdict,
-            "require_native": true,
-            "turbo": {
-                "exit_code": turbo_captured.exit_code,
-                "wall_ms": turbo_ms,
-                "stderr_tail": tail(&turbo_captured.stderr),
-            },
-            "picard": {
-                "exit_code": picard_captured.exit_code,
-                "wall_ms": picard_ms,
-                "stderr_tail": tail(&picard_captured.stderr),
-            },
-            "speedup": speedup,
-            "outputs": [],
-        });
+    let mut parts = crate::split_fallback_command(&upstream)?.into_iter();
+    let mut java = Command::new(parts.next().ok_or("missing upstream Picard command")?);
+    java.args(parts)
+        .env_remove("TURBO_PICARD_FALLBACK_COMMAND")
+        .env(
+            "JDK_JAVA_OPTIONS",
+            crate::jvm_options_with_logs_on_stderr(env::var("JDK_JAVA_OPTIONS").ok().as_deref()),
+        );
+    let picard = run_captured(java, &picard_args, cwd, "upstream Picard", stdout_only)?;
+    report["picard"] = picard.summary();
+    if picard.exit_code != 0 {
+        report["verdict"] = json!("picard_failed");
         return Ok((report, true));
     }
 
     let reference = resolved_reference(&parsed, cwd);
-    let outputs = compare_output_directories(
-        &turbo_dir,
-        &picard_dir,
-        reference.as_deref(),
-        &turbo_captured,
-        &picard_captured,
-    )?;
-    let all_matched = outputs.iter().all(|entry| entry.matched);
-    let verdict = if all_matched { "pass" } else { "mismatch" };
+    let outputs = if let (Some(left), Some(right)) = (turbo.stdout, picard.stdout) {
+        let (matched, detail) = crate::verify_stream::compare_bytes(left, right)?;
+        vec![OutputComparison {
+            path: "stdout".to_string(),
+            kind: "stdout",
+            matched,
+            detail,
+            records_compared: None,
+        }]
+    } else {
+        compare_output_directories(&turbo_dir, &picard_dir, reference.as_deref(), &turbo_args)?
+    };
+    if outputs.iter().all(|output| output.matched)
+        && !outputs.is_empty()
+        && !turbo.elapsed.is_zero()
+    {
+        let ratio = picard.elapsed.as_secs_f64() / turbo.elapsed.as_secs_f64();
+        report["speedup"] = json!((ratio * 100.0).round() / 100.0);
+    }
+    Ok((complete_report(report, outputs), false))
+}
 
-    let report = json!({
-        "command": command,
-        "verdict": verdict,
-        "require_native": true,
-        "turbo": {
-            "exit_code": turbo_captured.exit_code,
-            "wall_ms": turbo_ms,
-            "stderr_tail": tail(&turbo_captured.stderr),
-        },
-        "picard": {
-            "exit_code": picard_captured.exit_code,
-            "wall_ms": picard_ms,
-            "stderr_tail": tail(&picard_captured.stderr),
-        },
-        "speedup": speedup,
-        "outputs": outputs.into_iter().map(OutputComparison::into_json).collect::<Vec<_>>(),
-    });
-    Ok((report, false))
+fn complete_report(mut report: Value, outputs: Vec<OutputComparison>) -> Value {
+    let count = outputs.len();
+    let matching = outputs.iter().filter(|output| output.matched).count();
+    report["verdict"] = if count > 0 && matching == count {
+        json!("pass")
+    } else {
+        json!("mismatch")
+    };
+    report["summary"] = json!({"total":count, "matched":matching, "mismatched":count-matching});
+    report["outputs"] = Value::Array(
+        outputs
+            .into_iter()
+            .map(OutputComparison::into_json)
+            .collect(),
+    );
+    report
+}
+
+struct Execution {
+    exit_code: i32,
+    elapsed: Duration,
+    stderr_tail: String,
+    stdout: Option<fs::File>,
+}
+
+impl Execution {
+    fn summary(&self) -> Value {
+        json!({
+            "exit_code": self.exit_code,
+            "wall_ms": u64::try_from(self.elapsed.as_millis()).unwrap_or(u64::MAX),
+            "stderr_tail": self.stderr_tail,
+        })
+    }
+}
+
+fn run_captured(
+    mut command: Command,
+    args: &[String],
+    cwd: &Path,
+    label: &str,
+    capture_stdout: bool,
+) -> Result<Execution, String> {
+    let mut stderr = tempfile::tempfile().map_err(|error| error.to_string())?;
+    let mut stdout = capture_stdout
+        .then(tempfile::tempfile)
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let out = match &stdout {
+        Some(file) => Stdio::from(file.try_clone().map_err(|error| error.to_string())?),
+        None => Stdio::null(),
+    };
+    let start = Instant::now();
+    let status = command
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(out)
+        .stderr(stderr.try_clone().map_err(|error| error.to_string())?)
+        .status()
+        .map_err(|error| format!("failed to start {label}: {error}"))?;
+    let elapsed = start.elapsed();
+    if let Some(file) = &mut stdout {
+        file.rewind().map_err(|error| error.to_string())?;
+    }
+    let size = stderr.metadata().map_err(|error| error.to_string())?.len();
+    let start = size.saturating_sub(OUTPUT_TAIL_BYTES as u64);
+    stderr
+        .seek(SeekFrom::Start(start))
+        .map_err(|error| error.to_string())?;
+    let mut buf = Vec::new();
+    stderr
+        .take(OUTPUT_TAIL_BYTES as u64)
+        .read_to_end(&mut buf)
+        .map_err(|error| error.to_string())?;
+    Ok(Execution {
+        exit_code: status.code().unwrap_or(-1),
+        elapsed,
+        stdout,
+        stderr_tail: tail(&String::from_utf8_lossy(&buf)),
+    })
 }
 
 fn build_isolated_invocations(
@@ -155,26 +219,44 @@ fn build_isolated_invocations(
     turbo_dir: &Path,
     picard_dir: &Path,
 ) -> Result<(Vec<String>, Vec<String>), String> {
+    agent_contract::check_output_options(command, parsed)?;
+    let mut parsed = parsed.to_vec();
+    agent_contract::with_implicit_output(command, &mut parsed);
+    let mut outputs = BTreeSet::new();
+    for dir in [turbo_dir, picard_dir] {
+        fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    }
     let mut turbo_args = vec![command.to_string()];
     let mut picard_args = vec![command.to_string()];
     let mut output_index = 0usize;
 
-    for arg in parsed {
+    for arg in &parsed {
+        if matches!(
+            arg.canonical_key.as_str(),
+            "INPUT" | "FASTQ" | "FASTQ2" | "REFERENCE_SEQUENCE"
+        ) && matches!(arg.value.as_str(), "-" | "/dev/stdin")
+        {
+            return Err("verify needs a reusable input file for both runs".to_string());
+        }
         if agent_contract::is_output_argument(command, &arg.canonical_key) {
             if arg.value == "-" || arg.value == "/dev/stdout" {
                 return Err("verify requires file outputs, not stdout".to_string());
             }
             let rel = safe_output_relpath(&arg.value, output_index)?;
             output_index += 1;
+            if !outputs.insert(rel.clone()) {
+                return Err("verify needs distinct paths for each output".to_string());
+            }
             let turbo_path = turbo_dir.join(&rel);
             let picard_path = picard_dir.join(&rel);
-            if let Some(parent) = turbo_path.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| format!("failed to prepare turbo output dir: {error}"))?;
-            }
-            if let Some(parent) = picard_path.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| format!("failed to prepare picard output dir: {error}"))?;
+            for path in [&turbo_path, &picard_path] {
+                let dir = if arg.canonical_key == "OUTPUT_DIR" {
+                    path.as_path()
+                } else {
+                    path.parent().ok_or("missing output parent")?
+                };
+                fs::create_dir_all(dir)
+                    .map_err(|error| format!("failed to prepare output directory: {error}"))?;
             }
             turbo_args.push(format!("{}={}", arg.canonical_key, turbo_path.display()));
             picard_args.push(format!("{}={}", arg.canonical_key, picard_path.display()));
@@ -185,6 +267,9 @@ fn build_isolated_invocations(
         }
     }
 
+    if outputs.is_empty() && !matches!(command, "ViewSam" | "ValidateSamFile") {
+        return Err(format!("verify needs an explicit output for {command}"));
+    }
     Ok((turbo_args, picard_args))
 }
 
@@ -211,29 +296,6 @@ fn safe_output_relpath(raw: &str, index: usize) -> Result<PathBuf, String> {
     Ok(PathBuf::from(format!("output_{index}")).join(file_name))
 }
 
-fn run_upstream_captured(upstream: &str, args: &[String], cwd: &Path) -> Result<Captured, String> {
-    let mut parts = crate::split_fallback_command(upstream)?;
-    let program = parts.remove(0);
-    let mut command = Command::new(program);
-    command
-        .args(parts)
-        .args(args)
-        .current_dir(cwd)
-        .env_remove("TURBO_PICARD_FALLBACK_COMMAND")
-        .env(
-            "JDK_JAVA_OPTIONS",
-            crate::jvm_options_with_logs_on_stderr(env::var("JDK_JAVA_OPTIONS").ok().as_deref()),
-        );
-    let output = command
-        .output()
-        .map_err(|error| format!("failed to start upstream Picard: {error}"))?;
-    Ok(Captured {
-        exit_code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    })
-}
-
 fn resolved_reference(parsed: &[ParsedPicardArg], cwd: &Path) -> Option<String> {
     parsed
         .iter()
@@ -248,12 +310,12 @@ fn resolved_reference(parsed: &[ParsedPicardArg], cwd: &Path) -> Option<String> 
         })
 }
 
-struct OutputComparison {
-    path: String,
-    kind: &'static str,
-    matched: bool,
-    detail: String,
-    records_compared: Option<u64>,
+pub(crate) struct OutputComparison {
+    pub(crate) path: String,
+    pub(crate) kind: &'static str,
+    pub(crate) matched: bool,
+    pub(crate) detail: String,
+    pub(crate) records_compared: Option<u64>,
 }
 
 impl OutputComparison {
@@ -261,6 +323,10 @@ impl OutputComparison {
         let mut object = Map::new();
         object.insert("path".to_string(), json!(self.path));
         object.insert("kind".to_string(), json!(self.kind));
+        object.insert(
+            "scope".to_string(),
+            json!(crate::verify_report::scope(self.kind).1),
+        );
         object.insert("matched".to_string(), json!(self.matched));
         object.insert("detail".to_string(), json!(self.detail));
         if let Some(records) = self.records_compared {
@@ -274,33 +340,43 @@ fn compare_output_directories(
     turbo_dir: &Path,
     picard_dir: &Path,
     reference: Option<&str>,
-    turbo_captured: &Captured,
-    picard_captured: &Captured,
+    turbo_args: &[String],
 ) -> Result<Vec<OutputComparison>, String> {
     let mut turbo_files = BTreeSet::new();
     let mut picard_files = BTreeSet::new();
     collect_files(turbo_dir, turbo_dir, &mut turbo_files)?;
     collect_files(picard_dir, picard_dir, &mut picard_files)?;
 
-    let all_files = turbo_files
-        .union(&picard_files)
-        .cloned()
-        .collect::<Vec<_>>();
+    let mut all_files: BTreeSet<PathBuf> = turbo_files.union(&picard_files).cloned().collect();
+    let command = &turbo_args[0];
+    for arg in &turbo_args[1..] {
+        let Some((key, raw)) = arg.split_once('=') else {
+            continue;
+        };
+        if !agent_contract::is_output_argument(command, key)
+            || key == "OUTPUT_DIR"
+            || (key == "OUTPUT"
+                && matches!(
+                    command.as_str(),
+                    "CollectMultipleMetrics" | "CollectSamErrorMetrics"
+                ))
+        {
+            continue;
+        }
+        let rel = Path::new(raw)
+            .strip_prefix(turbo_dir)
+            .map_err(|error| error.to_string())?;
+        all_files.insert(rel.to_path_buf());
+    }
     if all_files.is_empty() {
-        let matched = turbo_captured.stdout == picard_captured.stdout;
         return Ok(vec![OutputComparison {
-            path: "stdout".to_string(),
-            kind: "stdout",
-            matched,
-            detail: if matched {
-                "exact stdout match".to_string()
-            } else {
-                "stdout differs".to_string()
-            },
+            path: "outputs".to_string(),
+            kind: "missing",
+            matched: false,
+            detail: "neither run produced the expected output files".to_string(),
             records_compared: None,
         }]);
     }
-
     let mut results = Vec::with_capacity(all_files.len());
     for rel in all_files {
         let rel_display = rel.display().to_string();
@@ -311,7 +387,12 @@ fn compare_output_directories(
                 path: rel_display,
                 kind: "missing",
                 matched: false,
-                detail: "produced by Picard but missing in turbo-picard".to_string(),
+                detail: if picard_files.contains(&rel) {
+                    "produced by Picard but missing in turbo-picard"
+                } else {
+                    "declared output missing from both runs"
+                }
+                .to_string(),
                 records_compared: None,
             });
             continue;
@@ -331,8 +412,6 @@ fn compare_output_directories(
             &picard_path,
             &rel_display,
             reference,
-            turbo_dir,
-            picard_dir,
         )?);
     }
     Ok(results)
@@ -342,9 +421,13 @@ fn collect_files(root: &Path, current: &Path, out: &mut BTreeSet<PathBuf>) -> Re
     for entry in fs::read_dir(current).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
         let path = entry.path();
-        if path.is_dir() {
+        let kind = entry.file_type().map_err(|error| error.to_string())?;
+        if kind.is_symlink() || !(kind.is_dir() || kind.is_file()) {
+            return Err("verify accepts regular output files only".to_string());
+        }
+        if kind.is_dir() {
             collect_files(root, &path, out)?;
-        } else if path.is_file() {
+        } else {
             let rel = path
                 .strip_prefix(root)
                 .map_err(|error| error.to_string())?
@@ -355,63 +438,97 @@ fn collect_files(root: &Path, current: &Path, out: &mut BTreeSet<PathBuf>) -> Re
     Ok(())
 }
 
+pub(crate) fn compare_existing(
+    pairs: &[(String, String)],
+    reference: Option<&str>,
+    bytewise: bool,
+) -> Result<Value, CommandError> {
+    let mut outputs = Vec::with_capacity(pairs.len());
+    for (index, (left, right)) in pairs.iter().enumerate() {
+        let a = Path::new(left);
+        let b = Path::new(right);
+        let pair = index + 1;
+        if !a.is_file() || !b.is_file() {
+            let missing = if a.is_file() { right } else { left };
+            return Err(
+                format!("pair {pair} needs two regular files. Cannot read {missing}").into(),
+            );
+        }
+        if hts_io::same_path(a, b) {
+            return Err(format!(
+                "pair {pair} refers to the same file twice. Supply two independent outputs."
+            )
+            .into());
+        }
+        let result = if bytewise {
+            let (matched, detail) = crate::verify_stream::compare_file_bytes(a, b)?;
+            OutputComparison {
+                path: left.clone(),
+                kind: "bytes",
+                matched,
+                detail,
+                records_compared: None,
+            }
+        } else {
+            if file_family(left) != file_family(right) {
+                return Err(format!(
+                    "pair {pair} has different file types. Use matching formats or --bytewise."
+                )
+                .into());
+            }
+            compare_output_file(a, b, left, reference)
+                .map_err(|error| format!("pair {pair} could not be compared: {error}"))?
+        };
+        outputs.push(result);
+    }
+    let mut report = complete_report(
+        json!({
+            "schema_version": 1, "command": "files", "mode": "files",
+            "turbo_picard_version": env!("CARGO_PKG_VERSION"), "bytewise": bytewise,
+        }),
+        outputs,
+    );
+    for (index, (_, right)) in pairs.iter().enumerate() {
+        report["outputs"][index]["compared_with"] = json!(right);
+    }
+    Ok(report)
+}
+
+fn file_family(path: &str) -> &'static str {
+    let lower = path.to_ascii_lowercase();
+    if [".vcf.gz", ".vcf.bgz", ".vcf.bgzf"]
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
+    {
+        return "vcf";
+    }
+    match hts_io::path_extension_lower(path).as_deref() {
+        Some("sam" | "bam" | "cram") => "alignment",
+        Some("pdf") => "pdf",
+        Some("bai") => "bai",
+        Some("gz" | "bgz" | "bgzf") => "gzip",
+        Some("vcf") => "vcf",
+        _ => "plain",
+    }
+}
+
 fn compare_output_file(
     turbo_path: &Path,
     picard_path: &Path,
     rel_display: &str,
     reference: Option<&str>,
-    turbo_dir: &Path,
-    picard_dir: &Path,
 ) -> Result<OutputComparison, String> {
-    let ext = hts_io::path_extension_lower(rel_display);
-    match ext.as_deref() {
-        Some("sam" | "bam" | "cram") => {
-            return compare_alignment(turbo_path, picard_path, rel_display, reference);
-        }
-        Some("pdf") => return compare_pdf(turbo_path, picard_path, rel_display),
-        Some("bai") => {
-            return compare_bai(turbo_path, picard_path, rel_display, turbo_dir, picard_dir);
-        }
-        Some("gz") => {
-            let is_vcf = Path::new(rel_display)
-                .file_stem()
-                .and_then(|stem| Path::new(stem).extension())
-                .is_some_and(|inner| inner.eq_ignore_ascii_case("vcf"));
-            return compare_gzip(turbo_path, picard_path, rel_display, is_vcf);
-        }
-        _ => {}
+    match file_family(rel_display) {
+        "alignment" => compare_alignment(turbo_path, picard_path, rel_display, reference),
+        "pdf" => compare_pdf(turbo_path, picard_path, rel_display),
+        "bai" => compare_bai(turbo_path, picard_path, rel_display),
+        family => crate::verify_stream::compare_text_or_bytes(
+            turbo_path,
+            picard_path,
+            rel_display,
+            family == "vcf",
+        ),
     }
-
-    let turbo_bytes = fs::read(turbo_path).map_err(|error| error.to_string())?;
-    let picard_bytes = fs::read(picard_path).map_err(|error| error.to_string())?;
-    if let (Ok(turbo_text), Ok(picard_text)) = (
-        std::str::from_utf8(&turbo_bytes),
-        std::str::from_utf8(&picard_bytes),
-    ) {
-        if picard_text.contains("## METRICS CLASS") || turbo_text.contains("## METRICS CLASS") {
-            return Ok(compare_picard_metrics(turbo_text, picard_text, rel_display));
-        }
-        if ext.as_deref() == Some("vcf") {
-            return Ok(compare_vcf_text(turbo_text, picard_text, rel_display));
-        }
-    }
-
-    let matched = turbo_bytes == picard_bytes;
-    Ok(OutputComparison {
-        path: rel_display.to_string(),
-        kind: "bytes",
-        matched,
-        detail: if matched {
-            "exact byte match".to_string()
-        } else {
-            format!(
-                "bytes differ (turbo={} bytes, picard={} bytes)",
-                turbo_bytes.len(),
-                picard_bytes.len()
-            )
-        },
-        records_compared: None,
-    })
 }
 
 fn compare_alignment(
@@ -435,8 +552,6 @@ fn compare_alignment(
         });
     }
 
-    let turbo_header = turbo_reader.header().clone();
-    let picard_header = picard_reader.header().clone();
     let mut turbo_rec = bam::Record::new();
     let mut picard_rec = bam::Record::new();
     let mut compared = 0u64;
@@ -450,36 +565,34 @@ fn compare_alignment(
                     path: rel_display.to_string(),
                     kind: "alignment",
                     matched: true,
-                    detail: "exact header, record, flag, and tag parity".to_string(),
+                    detail: "sort order, contig names and lengths, read groups, ordered records, flags and tags match".to_string(),
                     records_compared: Some(compared),
                 });
             }
             (Some(Ok(())), Some(Ok(()))) => {
-                if let Some(diff) =
-                    compare_bam_records(&turbo_rec, &turbo_header, &picard_rec, &picard_header)
-                {
+                if let Some(diff) = compare_bam_records(&turbo_rec, &picard_rec) {
                     return Ok(OutputComparison {
                         path: rel_display.to_string(),
                         kind: "alignment",
                         matched: false,
-                        detail: format!("record {compared}: {diff}"),
+                        detail: format!("record {}: {diff}", compared + 1),
                         records_compared: Some(compared),
                     });
                 }
                 compared += 1;
             }
             (Some(Err(error)), _) => {
-                return Err(format!("failed reading turbo alignment: {error}"));
+                return Err(format!("failed reading left alignment: {error}"));
             }
             (_, Some(Err(error))) => {
-                return Err(format!("failed reading Picard alignment: {error}"));
+                return Err(format!("failed reading right alignment: {error}"));
             }
             (Some(Ok(())), None) => {
                 return Ok(OutputComparison {
                     path: rel_display.to_string(),
                     kind: "alignment",
                     matched: false,
-                    detail: format!("turbo-picard has extra records after {compared}"),
+                    detail: format!("left file has extra records after {compared}"),
                     records_compared: Some(compared),
                 });
             }
@@ -488,7 +601,7 @@ fn compare_alignment(
                     path: rel_display.to_string(),
                     kind: "alignment",
                     matched: false,
-                    detail: format!("Picard has extra records after {compared}"),
+                    detail: format!("right file has extra records after {compared}"),
                     records_compared: Some(compared),
                 });
             }
@@ -503,7 +616,7 @@ fn compare_sam_headers(turbo: &bam::HeaderView, picard: &bam::HeaderView) -> Opt
     let picard_so = header_so(&picard_text);
     if turbo_so != picard_so {
         return Some(format!(
-            "header sort order differs: turbo={turbo_so:?}, picard={picard_so:?}"
+            "header sort order differs: left={turbo_so:?}, right={picard_so:?}"
         ));
     }
     let turbo_sq = header_sq(&turbo_text);
@@ -548,8 +661,8 @@ fn header_sq(header: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn header_rg(header: &str) -> BTreeSet<String> {
-    header
+fn header_rg(header: &str) -> Vec<String> {
+    let mut groups = header
         .lines()
         .filter(|line| line.starts_with("@RG\t"))
         .map(|line| {
@@ -557,189 +670,97 @@ fn header_rg(header: &str) -> BTreeSet<String> {
             fields.sort_unstable();
             fields.join("\t")
         })
-        .collect()
+        .collect::<Vec<_>>();
+    groups.sort_unstable();
+    groups
 }
 
-fn contig_name(header: &bam::HeaderView, tid: i32) -> Option<String> {
-    u32::try_from(tid)
-        .ok()
-        .map(|tid| String::from_utf8_lossy(header.tid2name(tid)).into_owned())
-}
-
-fn compare_bam_records(
-    turbo: &bam::Record,
-    turbo_header: &bam::HeaderView,
-    picard: &bam::Record,
-    picard_header: &bam::HeaderView,
-) -> Option<String> {
-    if turbo.qname() != picard.qname() {
+fn compare_bam_records(left: &bam::Record, right: &bam::Record) -> Option<String> {
+    if left.qname() != right.qname() {
+        return Some("read name or record order differs".to_string());
+    }
+    if left.flags() != right.flags() {
         return Some(format!(
-            "qname differs: turbo={}, picard={}",
-            String::from_utf8_lossy(turbo.qname()),
-            String::from_utf8_lossy(picard.qname())
+            "flags differ (left={}, right={})",
+            left.flags(),
+            right.flags()
         ));
     }
-    let qname = String::from_utf8_lossy(turbo.qname());
-    if turbo.flags() != picard.flags() {
-        return Some(format!(
-            "{qname}: flags differ (turbo={}, picard={})",
-            turbo.flags(),
-            picard.flags()
-        ));
+    if left.tid() != right.tid() {
+        return Some("reference ID differs".to_string());
     }
-    if contig_name(turbo_header, turbo.tid()) != contig_name(picard_header, picard.tid())
-        || turbo.pos() != picard.pos()
-        || turbo.mapq() != picard.mapq()
-        || turbo.cigar() != picard.cigar()
-        || contig_name(turbo_header, turbo.mtid()) != contig_name(picard_header, picard.mtid())
-        || turbo.mpos() != picard.mpos()
-        || turbo.insert_size() != picard.insert_size()
-        || turbo.seq().as_bytes() != picard.seq().as_bytes()
-        || turbo.qual() != picard.qual()
+    if left.pos() != right.pos() {
+        return Some("position differs".to_string());
+    }
+    if left.mapq() != right.mapq() {
+        return Some("mapping quality differs".to_string());
+    }
+    if left.raw_cigar() != right.raw_cigar() {
+        return Some("CIGAR differs".to_string());
+    }
+    if left.mtid() != right.mtid() || left.mpos() != right.mpos() {
+        return Some("mate reference or position differs".to_string());
+    }
+    if left.insert_size() != right.insert_size() {
+        return Some("template length differs".to_string());
+    }
+    if left.seq_len() != right.seq_len()
+        || (left.seq().encoded != right.seq().encoded
+            && left.seq().as_bytes() != right.seq().as_bytes())
     {
-        return Some(format!("{qname}: alignment fields differ"));
+        return Some("sequence differs".to_string());
     }
-    let turbo_aux = canonical_aux(turbo);
-    let picard_aux = canonical_aux(picard);
-    if turbo_aux != picard_aux {
-        return Some(format!(
-            "{qname}: aux tags differ (turbo={turbo_aux:?}, picard={picard_aux:?})"
-        ));
+    if left.qual() != right.qual() {
+        return Some("base qualities differ".to_string());
     }
-    None
-}
-
-fn canonical_aux(record: &bam::Record) -> BTreeMap<String, String> {
-    let mut tags = BTreeMap::new();
-    for (tag, value) in record.aux_iter().flatten() {
-        tags.insert(
-            String::from_utf8_lossy(tag).into_owned(),
-            format!("{value:?}"),
-        );
-    }
-    tags
-}
-
-fn compare_picard_metrics(turbo: &str, picard: &str, rel_display: &str) -> OutputComparison {
-    let turbo_lines = normalized_metrics_lines(turbo);
-    let picard_lines = normalized_metrics_lines(picard);
-    if turbo_lines == picard_lines {
-        return OutputComparison {
-            path: rel_display.to_string(),
-            kind: "picard_metrics",
-            matched: true,
-            detail: "exact metrics and histogram parity".to_string(),
-            records_compared: Some(u64::try_from(turbo_lines.len()).unwrap_or(u64::MAX)),
-        };
-    }
-    let detail = turbo_lines
-        .iter()
-        .zip(&picard_lines)
-        .enumerate()
-        .find_map(|(line_no, (left, right))| {
-            (left != right).then(|| {
-                format!(
-                    "line {} differs: turbo={left:?}, picard={right:?}",
-                    line_no + 1
-                )
-            })
-        })
-        .unwrap_or_else(|| {
-            format!(
-                "metrics line count differs: turbo={}, picard={}",
-                turbo_lines.len(),
-                picard_lines.len()
-            )
-        });
-    OutputComparison {
-        path: rel_display.to_string(),
-        kind: "picard_metrics",
-        matched: false,
-        detail,
-        records_compared: None,
-    }
-}
-
-fn normalized_metrics_lines(text: &str) -> Vec<String> {
-    text.lines()
-        .map(|line| line.trim_end_matches('\r'))
-        .filter(|line| {
-            if line.starts_with('#') {
-                line.starts_with("## METRICS CLASS") || line.starts_with("## HISTOGRAM")
-            } else {
-                !line.trim().is_empty()
+    let mut a = left.aux_iter();
+    let mut b = right.aux_iter();
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return None,
+            (Some(Ok(x)), Some(Ok(y))) if x == y => {}
+            (Some(Err(_)), _) | (_, Some(Err(_))) => {
+                return Some("invalid auxiliary tag".to_string());
             }
-        })
-        .map(str::to_string)
-        .collect()
-}
-
-fn compare_vcf_text(turbo: &str, picard: &str, rel_display: &str) -> OutputComparison {
-    let normalize = |text: &str| {
-        text.lines()
-            .map(|line| line.trim_end_matches('\r'))
-            .filter(|line| {
-                !line.starts_with("##fileDate=")
-                    && !line.starts_with("##commandline=")
-                    && !line.starts_with("##Picard")
-            })
-            .map(str::to_string)
-            .collect::<Vec<_>>()
+            _ => break,
+        }
+    }
+    let (Ok(a), Ok(b)) = (canonical_aux(left), canonical_aux(right)) else {
+        return Some("invalid or duplicate auxiliary tag".to_string());
     };
-    let turbo_lines = normalize(turbo);
-    let picard_lines = normalize(picard);
-    let matched = turbo_lines == picard_lines;
-    OutputComparison {
-        path: rel_display.to_string(),
-        kind: "vcf",
-        matched,
-        detail: if matched {
-            "exact VCF parity".to_string()
-        } else {
-            "VCF records or headers differ".to_string()
-        },
-        records_compared: None,
+    if a == b {
+        return None;
     }
+    let tag = a
+        .iter()
+        .find(|(key, value)| !b.iter().any(|(other, v)| other == key && v == value))
+        .or_else(|| {
+            b.iter()
+                .find(|(key, _)| !a.iter().any(|(other, _)| key == other))
+        });
+    Some(tag.map_or_else(
+        || "auxiliary tags differ".to_string(),
+        |(key, _)| {
+            format!(
+                "auxiliary tag {} differs or is absent",
+                String::from_utf8_lossy(key)
+            )
+        },
+    ))
 }
 
-fn compare_gzip(
-    turbo_path: &Path,
-    picard_path: &Path,
-    rel_display: &str,
-    is_vcf: bool,
-) -> Result<OutputComparison, String> {
-    let turbo_bytes = read_gzip(turbo_path)?;
-    let picard_bytes = read_gzip(picard_path)?;
-    if is_vcf
-        && let (Ok(turbo_text), Ok(picard_text)) = (
-            std::str::from_utf8(&turbo_bytes),
-            std::str::from_utf8(&picard_bytes),
-        )
-    {
-        return Ok(compare_vcf_text(turbo_text, picard_text, rel_display));
-    }
-    let matched = turbo_bytes == picard_bytes;
-    Ok(OutputComparison {
-        path: rel_display.to_string(),
-        kind: "gzip",
-        matched,
-        detail: if matched {
-            "exact decompressed byte match".to_string()
-        } else {
-            "decompressed bytes differ".to_string()
-        },
-        records_compared: None,
-    })
-}
+type Tags<'a> = Vec<(&'a [u8], bam::record::Aux<'a>)>;
 
-fn read_gzip(path: &Path) -> Result<Vec<u8>, String> {
-    let file = fs::File::open(path).map_err(|error| error.to_string())?;
-    let mut decoder = MultiGzDecoder::new(file);
-    let mut bytes = Vec::new();
-    decoder
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("failed to decompress {}: {error}", path.display()))?;
-    Ok(bytes)
+fn canonical_aux(record: &bam::Record) -> Result<Tags<'_>, ()> {
+    let mut tags = record
+        .aux_iter()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| ())?;
+    tags.sort_unstable_by_key(|(key, _)| *key);
+    if tags.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(());
+    }
+    Ok(tags)
 }
 
 fn compare_pdf(
@@ -747,17 +768,17 @@ fn compare_pdf(
     picard_path: &Path,
     rel_display: &str,
 ) -> Result<OutputComparison, String> {
-    let turbo_bytes = fs::read(turbo_path).map_err(|error| error.to_string())?;
-    let picard_bytes = fs::read(picard_path).map_err(|error| error.to_string())?;
-    let both_pdf = turbo_bytes.starts_with(b"%PDF-") && picard_bytes.starts_with(b"%PDF-");
+    let both_pdf = crate::verify_stream::pdf_markers(turbo_path)?
+        && crate::verify_stream::pdf_markers(picard_path)?;
     Ok(OutputComparison {
         path: rel_display.to_string(),
         kind: "pdf_chart_summary",
         matched: both_pdf,
         detail: if both_pdf {
-            "both outputs are valid PDFs (chart PDFs are lightweight summaries, not pixel-identical to Picard R plots)".to_string()
+            "both PDF envelopes have header and end markers. Chart content was not compared"
+                .to_string()
         } else {
-            "invalid PDF header".to_string()
+            "missing PDF header or end marker".to_string()
         },
         records_compared: None,
     })
@@ -767,12 +788,9 @@ fn compare_bai(
     turbo_path: &Path,
     picard_path: &Path,
     rel_display: &str,
-    turbo_dir: &Path,
-    picard_dir: &Path,
 ) -> Result<OutputComparison, String> {
-    let turbo_bytes = fs::read(turbo_path).map_err(|error| error.to_string())?;
-    let picard_bytes = fs::read(picard_path).map_err(|error| error.to_string())?;
-    if turbo_bytes == picard_bytes {
+    let (identical, _) = crate::verify_stream::compare_file_bytes(turbo_path, picard_path)?;
+    if identical {
         return Ok(OutputComparison {
             path: rel_display.to_string(),
             kind: "bai_index",
@@ -781,10 +799,8 @@ fn compare_bai(
             records_compared: None,
         });
     }
-    if let (Some(turbo_bam), Some(picard_bam)) = (
-        sibling_bam(turbo_path, turbo_dir),
-        sibling_bam(picard_path, picard_dir),
-    ) {
+    if let (Some(turbo_bam), Some(picard_bam)) = (sibling_bam(turbo_path), sibling_bam(picard_path))
+    {
         let turbo_counts = indexed_contig_counts(&turbo_bam, turbo_path)?;
         let picard_counts = indexed_contig_counts(&picard_bam, picard_path)?;
         let matched = turbo_counts == picard_counts;
@@ -810,9 +826,9 @@ fn compare_bai(
     })
 }
 
-fn sibling_bam(bai_path: &Path, root: &Path) -> Option<PathBuf> {
+fn sibling_bam(bai_path: &Path) -> Option<PathBuf> {
     let file_name = bai_path.file_name()?.to_str()?;
-    let parent = bai_path.parent().unwrap_or(root);
+    let parent = bai_path.parent()?;
     let candidate = if let Some(stripped) = file_name.strip_suffix(".bam.bai") {
         parent.join(format!("{stripped}.bam"))
     } else {
@@ -847,7 +863,12 @@ fn indexed_contig_counts(bam_path: &Path, bai_path: &Path) -> Result<Vec<(String
 pub(crate) fn format_verify_human(report: &Value) -> String {
     let command = report["command"].as_str().unwrap_or("unknown");
     let verdict = report["verdict"].as_str().unwrap_or("unknown");
-    let mut lines = vec![format!("command={command}"), format!("verdict={verdict}")];
+    let public = crate::verify_report::PublicReport::from_private(report);
+    let mut lines = vec![
+        public.headline(),
+        format!("command={command}"),
+        format!("verdict={verdict}"),
+    ];
 
     if verdict == "unavailable" {
         lines.push(format!(
@@ -857,6 +878,7 @@ pub(crate) fn format_verify_human(report: &Value) -> String {
         if let Some(hint) = report["fallback_install_hint"].as_str() {
             lines.push(format!("fallback_install_hint={hint}"));
         }
+        lines.push(public.guidance().to_string());
         return lines.join("\n");
     }
 
@@ -883,13 +905,16 @@ pub(crate) fn format_verify_human(report: &Value) -> String {
         for output in outputs {
             let path = output["path"].as_str().unwrap_or("unknown");
             let kind = output["kind"].as_str().unwrap_or("unknown");
+            let peer = output["compared_with"]
+                .as_str()
+                .map_or_else(String::new, |p| format!(" compared_with={p}"));
             let matched = output["matched"].as_bool().unwrap_or(false);
             let detail = output["detail"].as_str().unwrap_or("");
             let records = output["records_compared"]
                 .as_u64()
                 .map_or_else(String::new, |count| format!(" records_compared={count}"));
             lines.push(format!(
-                "output={path} kind={kind} matched={matched}{records} detail={detail}"
+                "output={path}{peer} kind={kind} matched={matched}{records} detail={detail}"
             ));
         }
     }
@@ -907,94 +932,7 @@ pub(crate) fn format_verify_human(report: &Value) -> String {
         }
     }
 
-    lines.join("\n")
-}
-
-fn sanitize_shareable_relpath(raw: &str) -> String {
-    let mut parts = Vec::new();
-    for component in Path::new(raw).components() {
-        if let Component::Normal(part) = component {
-            parts.push(part.to_string_lossy().into_owned());
-        }
-    }
-    if parts.is_empty() {
-        "output".to_string()
-    } else {
-        parts.join("/")
-    }
-}
-
-fn escape_markdown_cell(text: &str) -> String {
-    text.replace('|', "\\|").replace(['\n', '\r'], " ")
-}
-
-pub(crate) fn format_verify_shareable_markdown(report: &Value) -> String {
-    let version = env!("CARGO_PKG_VERSION");
-    let os = env::consts::OS;
-    let arch = env::consts::ARCH;
-    let command = escape_markdown_cell(report["command"].as_str().unwrap_or("unknown"));
-    let verdict = escape_markdown_cell(report["verdict"].as_str().unwrap_or("unknown"));
-
-    let mut lines = vec![
-        "# turbo-picard verify report".to_string(),
-        String::new(),
-        format!("- **turbo-picard**: `{version}` ({os}/{arch})"),
-        format!("- **command**: `{command}`"),
-        format!("- **verdict**: `{verdict}`"),
-    ];
-
-    if report["verdict"].as_str() == Some("unavailable") {
-        lines.push("- **upstream_picard**: unavailable (`TURBO_PICARD_FALLBACK_COMMAND` unset and upstream Picard not found on PATH)".to_string());
-    } else {
-        let turbo_exit = report["turbo"]["exit_code"]
-            .as_i64()
-            .map_or_else(|| "-".to_string(), |v| v.to_string());
-        let turbo_ms = report["turbo"]["wall_ms"]
-            .as_u64()
-            .map_or_else(|| "-".to_string(), |v| format!("{v} ms"));
-        let picard_exit = report["picard"]["exit_code"]
-            .as_i64()
-            .map_or_else(|| "-".to_string(), |v| v.to_string());
-        let picard_ms = report["picard"]["wall_ms"]
-            .as_u64()
-            .map_or_else(|| "-".to_string(), |v| format!("{v} ms"));
-        let speedup = report["speedup"]
-            .as_f64()
-            .map_or_else(|| "-".to_string(), |v| format!("{v:.2}x"));
-
-        lines.push(format!(
-            "- **turbo-picard run**: exit `{turbo_exit}`, wall `{turbo_ms}`"
-        ));
-        lines.push(format!(
-            "- **upstream Picard run**: exit `{picard_exit}`, wall `{picard_ms}`"
-        ));
-        lines.push(format!("- **speedup**: `{speedup}`"));
-
-        if let Some(outputs) = report["outputs"].as_array()
-            && !outputs.is_empty()
-        {
-            lines.push(String::new());
-            lines.push("| Output | Kind | Matched | Records | Detail |".to_string());
-            lines.push("| --- | --- | --- | ---: | --- |".to_string());
-            for output in outputs {
-                let path = escape_markdown_cell(&sanitize_shareable_relpath(
-                    output["path"].as_str().unwrap_or("output"),
-                ));
-                let kind = escape_markdown_cell(output["kind"].as_str().unwrap_or("unknown"));
-                let matched = output["matched"].as_bool().unwrap_or(false);
-                let records = output["records_compared"]
-                    .as_u64()
-                    .map_or_else(|| "-".to_string(), |count| count.to_string());
-                let detail = escape_markdown_cell(output["detail"].as_str().unwrap_or(""));
-                lines.push(format!(
-                    "| `{path}` | `{kind}` | `{matched}` | {records} | {detail} |"
-                ));
-            }
-        }
-    }
-
-    lines.push(String::new());
-    lines.push("Note: local file paths, raw arguments, and stderr output are omitted.".to_string());
+    lines.push(public.guidance().to_string());
     lines.join("\n")
 }
 
@@ -1006,11 +944,23 @@ mod tests {
     fn picard_metrics_comparison_ignores_header_comments_and_catches_value_diffs() {
         let left = "# Picard\n# Started on: Mon\n## METRICS CLASS\tpicard.sam.DuplicationMetrics\nLIBRARY\tREAD_PAIRS\nlib1\t100\n\n## HISTOGRAM\tjava.lang.Double\nBIN\tVALUE\n1\t1.0\n";
         let right = "# Turbo Picard\n## METRICS CLASS\tpicard.sam.DuplicationMetrics\nLIBRARY\tREAD_PAIRS\nlib1\t100\n\n## HISTOGRAM\tjava.lang.Double\nBIN\tVALUE\n1\t1.0\n";
-        let same = compare_picard_metrics(left, right, "metrics.txt");
+        let same = crate::verify_stream::compare_lines(
+            left.as_bytes(),
+            right.as_bytes(),
+            "metrics.txt",
+            false,
+        )
+        .unwrap();
         assert!(same.matched, "{}", same.detail);
 
         let altered = right.replace("lib1\t100", "lib1\t101");
-        let diff = compare_picard_metrics(left, &altered, "metrics.txt");
+        let diff = crate::verify_stream::compare_lines(
+            left.as_bytes(),
+            altered.as_bytes(),
+            "metrics.txt",
+            false,
+        )
+        .unwrap();
         assert!(!diff.matched);
         assert!(diff.detail.contains("100"), "{}", diff.detail);
     }
@@ -1029,5 +979,78 @@ mod tests {
             safe_output_relpath("../escape/marked.bam", 2).unwrap(),
             PathBuf::from("output_2/marked.bam")
         );
+    }
+
+    #[test]
+    fn shareable_reports_never_echo_workspace_or_record_values() {
+        for kind in ["alignment", "picard_metrics", "missing", "future_kind"] {
+            for field in ["path", "detail", "stderr_tail"] {
+                let mut report = json!({
+                    "command": "SortSam", "verdict": "mismatch",
+                    "turbo": {}, "picard": {},
+                    "outputs": [{"kind": kind, "matched": false}]
+                });
+                let canary = "PRIVATE_7e12|read-name <script>";
+                report["outputs"][0][field] = json!(canary);
+                report["turbo"]["stderr_tail"] = json!(canary);
+                let result = crate::verify_report::PublicReport::from_private(&report).markdown();
+                assert!(!result.contains("PRIVATE_7e12"), "leaked {kind} {field}");
+                assert!(result.contains("mismatch"));
+            }
+        }
+    }
+
+    #[test]
+    fn implicit_file_outputs_are_confined_before_spawning() {
+        let temp = tempfile::tempdir().unwrap();
+        let dirs = [temp.path().join("turbo"), temp.path().join("picard")];
+        for (command, key) in [
+            ("BuildBamIndex", "I=original.bam"),
+            ("CreateSequenceDictionary", "R=original.fa"),
+        ] {
+            let args = parse_picard_args_for_command(command, &[key.to_string()]).unwrap();
+            let (left, right) =
+                build_isolated_invocations(command, &args, &dirs[0], &dirs[1]).unwrap();
+            for (argv, dir) in [left, right].iter().zip(&dirs) {
+                assert!(
+                    argv.iter().any(|arg| arg
+                        .strip_prefix("OUTPUT=")
+                        .is_some_and(|p| Path::new(p).starts_with(dir))),
+                    "{command} did not redirect the implicit output"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_unconfined_and_nested_output_forms() {
+        let dir = tempfile::tempdir().unwrap();
+        for (command, args) in [
+            ("FixMateInformation", vec!["I=in.bam"]),
+            ("RevertSam", vec!["I=in.bam", "OM=map.txt"]),
+            ("SamToFastq", vec!["I=in.bam", "OPRG=true"]),
+            (
+                "SortSam",
+                vec!["I=in.bam", "O=out.bam", "ARGUMENTS_FILE=more.args"],
+            ),
+            (
+                "CollectMultipleMetrics",
+                vec!["O=stats", "EXT=/../../escape"],
+            ),
+            ("MarkDuplicates", vec!["O=out.sam", "M=./out.sam"]),
+        ] {
+            let args = args.into_iter().map(str::to_string).collect::<Vec<_>>();
+            let parsed = parse_picard_args_for_command(command, &args).unwrap();
+            assert!(
+                build_isolated_invocations(
+                    command,
+                    &parsed,
+                    &dir.path().join("turbo"),
+                    &dir.path().join("picard")
+                )
+                .is_err(),
+                "{command} accepted unconfined arguments {args:?}"
+            );
+        }
     }
 }

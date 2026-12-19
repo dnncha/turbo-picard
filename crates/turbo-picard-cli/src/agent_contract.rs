@@ -1,4 +1,6 @@
-use turbo_picard_core::picard_args::parse_picard_args_for_command;
+use std::path::{Path, PathBuf};
+use turbo_picard_core::hts_io::same_path;
+use turbo_picard_core::picard_args::{ParsedPicardArg, parse_picard_args_for_command};
 
 pub(crate) fn declared_outputs(command: &str, args: &[String]) -> Result<Vec<String>, String> {
     let parsed = parse_picard_args_for_command(command, args).map_err(|error| error.to_string())?;
@@ -9,23 +11,33 @@ pub(crate) fn declared_outputs(command: &str, args: &[String]) -> Result<Vec<Str
         .collect())
 }
 
-pub(crate) fn declared_inputs(command: &str, args: &[String]) -> Result<Vec<String>, String> {
+#[cfg(test)]
+fn declared_inputs(command: &str, args: &[String]) -> Result<Vec<String>, String> {
     let parsed = parse_picard_args_for_command(command, args).map_err(|error| error.to_string())?;
-    Ok(parsed
-        .into_iter()
+    Ok(input_paths(command, &parsed))
+}
+
+fn input_paths(command: &str, parsed: &[ParsedPicardArg]) -> Vec<String> {
+    parsed
+        .iter()
         .filter(|arg| !arg.value.is_empty() && is_input_argument(command, &arg.canonical_key))
-        .map(|arg| arg.value)
-        .collect())
+        .map(|arg| arg.value.clone())
+        .collect()
 }
 
 fn is_input_argument(command: &str, key: &str) -> bool {
-    key == "INPUT"
-        || matches!(
-            (command, key),
-            ("FastqToSam", "FASTQ" | "FASTQ2")
-                | ("IntervalListTools", "SECOND_INPUT")
-                | ("ReplaceSamHeader", "HEADER")
-        )
+    matches!(
+        key,
+        "INPUT" | "REFERENCE_SEQUENCE" | "SEQUENCE_DICTIONARY" | "INTERVALS"
+    ) || matches!(
+        (command, key),
+        ("FastqToSam", "FASTQ" | "FASTQ2")
+            | ("IntervalListTools", "SECOND_INPUT")
+            | ("ReplaceSamHeader", "HEADER")
+            | ("CollectHsMetrics", "BAIT_INTERVALS" | "TARGET_INTERVALS")
+            | ("CollectRnaSeqMetrics", "REF_FLAT" | "RIBOSOMAL_INTERVALS")
+            | ("LiftoverVcf", "CHAIN")
+    )
 }
 
 pub(crate) fn is_output_argument(command: &str, key: &str) -> bool {
@@ -53,6 +65,136 @@ pub(crate) fn is_output_argument(command: &str, key: &str) -> bool {
                     "CHART_OUTPUT"
                 )
         )
+}
+
+pub(crate) fn check_output_options(
+    command: &str,
+    parsed: &[ParsedPicardArg],
+) -> Result<(), String> {
+    let has = |key| {
+        parsed
+            .iter()
+            .any(|arg| arg.canonical_key == key && !arg.value.trim().is_empty())
+    };
+    for arg in parsed {
+        let key = arg.canonical_key.as_str();
+        if matches!(key, "ARGUMENTS_FILE" | "OPTIONS_FILE" | "OUTPUT_MAP")
+            || (key == "FILE_EXTENSION" && arg.value.contains(['/', '\\']))
+        {
+            return Err(format!(
+                "{command} cannot safely redirect {key}. Specify individual output files instead."
+            ));
+        }
+        if is_output_argument(command, key)
+            && (arg.value.trim().is_empty() || arg.value.eq_ignore_ascii_case("null"))
+        {
+            return Err(format!("{command} needs a nonempty file path for {key}"));
+        }
+        if command == "SamToFastq"
+            && matches!(key, "OUTPUT_PER_RG" | "COMPRESS_OUTPUTS_PER_RG")
+            && !arg.value.eq_ignore_ascii_case("false")
+            && !has("OUTPUT_DIR")
+        {
+            return Err("SamToFastq per-group output requires an explicit OUTPUT_DIR".to_string());
+        }
+    }
+    if command == "FixMateInformation" && !has("OUTPUT") {
+        return Err("FixMateInformation requires OUTPUT to prevent in-place changes".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn with_implicit_output(command: &str, parsed: &mut Vec<ParsedPicardArg>) {
+    if parsed.iter().any(|arg| arg.canonical_key == "OUTPUT") {
+        return;
+    }
+    let (key, derive): (&str, fn(&str) -> String) = match command {
+        "BuildBamIndex" => ("INPUT", crate::picard_bai_path),
+        "CreateSequenceDictionary" => ("REFERENCE_SEQUENCE", crate::derived_dict_path),
+        _ => return,
+    };
+    if let Some(input) = parsed.iter().find(|arg| arg.canonical_key == key) {
+        parsed.push(ParsedPicardArg {
+            raw_key: "OUTPUT".to_string(),
+            canonical_key: "OUTPUT".to_string(),
+            value: derive(&input.value),
+        });
+    }
+}
+
+pub(crate) fn check_paths(
+    command: &str,
+    args: &[String],
+    cwd: &Path,
+    agent_overwrite: Option<bool>,
+) -> Result<Vec<String>, String> {
+    let mut parsed = match parse_picard_args_for_command(command, args) {
+        Ok(parsed) => parsed,
+        Err(_) if agent_overwrite.is_none() => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
+    };
+    if agent_overwrite.is_some() {
+        check_output_options(command, &parsed)?;
+    }
+    with_implicit_output(command, &mut parsed);
+    let mut inputs = input_paths(command, &parsed);
+    if let Some(reference) = std::env::var_os("TURBO_PICARD_REFERENCE") {
+        inputs.push(reference.to_string_lossy().into_owned());
+    }
+    let enabled = |key| {
+        parsed
+            .iter()
+            .any(|arg| arg.canonical_key == key && arg.value.eq_ignore_ascii_case("true"))
+    };
+    let mut outputs = Vec::new();
+    let mut checked: Vec<PathBuf> = Vec::new();
+    for arg in &parsed {
+        let value = &arg.value;
+        let key = arg.canonical_key.as_str();
+        if !is_output_argument(command, key) || matches!(value.as_str(), "/dev/stdout" | "-") {
+            continue;
+        }
+        let mut candidates = vec![value.clone()];
+        if enabled("CREATE_MD5_FILE")
+            && matches!(
+                key,
+                "OUTPUT" | "FASTQ" | "SECOND_END_FASTQ" | "UNPAIRED_FASTQ"
+            )
+        {
+            candidates.push(format!("{value}.md5"));
+        }
+        if enabled("CREATE_INDEX")
+            && key == "OUTPUT"
+            && value.to_ascii_lowercase().ends_with(".bam")
+        {
+            candidates.push(crate::picard_bai_path(value));
+            if agent_overwrite.is_some() {
+                candidates.push(format!("{value}.bai"));
+            }
+        }
+        for output in candidates {
+            let path = cwd.join(&output);
+            if inputs
+                .iter()
+                .any(|input| same_path(&cwd.join(input), &path))
+            {
+                return Err(format!("refusing to run: output {output} is also an input"));
+            }
+            if checked.iter().any(|other| same_path(other, &path))
+                && !matches!(value.as_str(), "/dev/null" | "NUL")
+            {
+                return Err(format!("refusing to run: duplicate output {output}"));
+            }
+            if agent_overwrite == Some(false) && path.symlink_metadata().is_ok() {
+                return Err(format!(
+                    "refusing to overwrite existing output {output}; choose a new path or pass overwrite=true"
+                ));
+            }
+            checked.push(path);
+        }
+        outputs.push(value.clone());
+    }
+    Ok(outputs)
 }
 
 #[cfg(test)]

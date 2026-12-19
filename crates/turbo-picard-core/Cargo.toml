@@ -10,6 +10,7 @@ homepage.workspace = true
 description = "Shared Picard argument and MarkDuplicates configuration types for turbo-picard."
 
 [dependencies]
+md5.workspace = true
 regex.workspace = true
 rust-htslib.workspace = true
 thiserror.workspace = true

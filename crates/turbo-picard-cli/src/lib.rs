@@ -7,6 +7,8 @@ mod command_catalog;
 mod command_error;
 mod mcp;
 mod mcp_verify;
+mod verify_report;
+mod verify_stream;
 
 use agent_contract::declared_outputs;
 use command_catalog::{trial_fit_for, trial_why_for};
@@ -233,9 +235,9 @@ pub fn run_cli(program_name: &str, raw_args: impl IntoIterator<Item = String>) -
                 }
                 Ok(VerifyInvocation::Run {
                     format,
-                    command,
-                    args,
-                }) => match run_verify(format, &command, &args) {
+                    input,
+                    report_dir,
+                }) => match run_verify(format, &input, report_dir.as_deref()) {
                     Ok(code) => code,
                     Err(error) => {
                         eprintln!("{error}");
@@ -302,6 +304,7 @@ Available commands:
   explain COMMAND   Explains whether a command is native, partial-native, or fallback-only
   trial COMMAND     Prints a side-by-side Picard/turbo-picard trial contract
   verify COMMAND    Runs turbo-picard side by side against Picard in isolated temp dirs
+  verify --files    Compares existing outputs locally without running either tool
   mcp               Serves capabilities, explain, trial, doctor, run and verify over MCP stdio
   AddOrReplaceReadGroups
                     Adds or replaces a single read group in SAM/BAM/CRAM files
@@ -438,18 +441,30 @@ fn print_verify_help(program_name: &str) {
     println!(
         "\
 Usage: {program_name} verify [OPTIONS] <PicardCommand> [KEY=VALUE ...]
+       {program_name} verify [OPTIONS] --files LEFT RIGHT [--files LEFT RIGHT ...]
+
+Run a native command and Picard in separate temporary output directories, or
+compare files you already have. The --files mode runs neither tool and needs
+no Java. A pass covers only the checks and outputs listed in the report.
 
 Options (before <PicardCommand>):
-  --json, --format json          Print the machine-readable JSON comparison report
-  --shareable-report, --format markdown
-                                 Print a redacted Markdown summary safe for issues
-  --format text                  Print human-readable text output (default)
-  -h, --help                     Show this help message
+  --files LEFT RIGHT       Compare an existing pair. Repeat for sidecars.
+  --bytewise               Require identical bytes for every --files pair
+  --reference FASTA        Reference for existing CRAM files
+  --json                   Private JSON with paths and diagnostics
+  --shareable-report       Redacted Markdown for review before sharing
+  --format FORMAT          text (default), json, markdown, html or junit
+  --report-dir DIR         Create a new directory containing private.json,
+                           report.html, summary.md and junit.xml
+  -h, --help               Show this help message
 
-Runs turbo-picard (with TURBO_PICARD_REQUIRE_NATIVE=1) side by side against
-upstream Picard inside isolated temporary output directories, without writing
-to or overwriting workspace output paths. Exits 0 on pass, 1 on mismatch or
-execution failure, and 2 when upstream Picard is unavailable or arguments are invalid."
+Examples:
+  {program_name} verify --report-dir check SortSam I=in.bam O=out.bam SO=coordinate
+  {program_name} verify --files new.bam old.bam --files new.txt old.txt
+  {program_name} verify --format junit --files new.txt old.txt > results.xml
+
+Exits 0 on pass, 1 on mismatch or failed execution, 2 for invalid requests,
+unreadable files or an unavailable upstream. Keep private.json and stderr local."
     );
 }
 
@@ -744,92 +759,166 @@ enum VerifyFormat {
     Text,
     Json,
     Markdown,
+    Html,
+    Junit,
+}
+
+enum VerifyInput {
+    Execute {
+        command: String,
+        args: Vec<String>,
+    },
+    Files {
+        pairs: Vec<(String, String)>,
+        reference: Option<String>,
+        bytewise: bool,
+    },
 }
 
 enum VerifyInvocation {
     Help,
     Run {
         format: VerifyFormat,
-        command: String,
-        args: Vec<String>,
+        input: VerifyInput,
+        report_dir: Option<String>,
     },
 }
 
 fn parse_verify_args(args: &[String]) -> Result<VerifyInvocation, CommandError> {
-    let mut format = VerifyFormat::Text;
-    let mut index = 0usize;
-
-    while let Some(arg) = args.get(index) {
-        match arg.as_str() {
+    let mut format = None;
+    let mut report_dir = None;
+    let mut reference = None;
+    let mut bytewise = false;
+    let mut pairs = Vec::new();
+    let mut iter = args.iter().map(String::as_str);
+    while let Some(arg) = iter.next() {
+        let mut value = || {
+            iter.next()
+                .filter(|s| !s.starts_with('-') && !s.is_empty())
+                .ok_or_else(|| format!("missing value for {arg}"))
+        };
+        let next_format = match arg {
             "--help" | "-h" => return Ok(VerifyInvocation::Help),
-            "--json" | "--format=json" | "FORMAT=json" | "FORMAT=JSON" => {
-                format = VerifyFormat::Json;
+            "--files" => {
+                pairs.push((value()?.to_string(), value()?.to_string()));
+                continue;
             }
-            "--shareable-report" | "--format=markdown" | "FORMAT=markdown" | "FORMAT=MARKDOWN" => {
-                format = VerifyFormat::Markdown;
+            "--bytewise" => {
+                bytewise = true;
+                continue;
             }
-            "--format=text" | "FORMAT=text" | "FORMAT=TEXT" => {
-                format = VerifyFormat::Text;
+            "--report-dir" => {
+                if report_dir.replace(value()?.to_string()).is_some() {
+                    return Err("provide --report-dir only once".into());
+                }
+                continue;
             }
-            "--format" => {
-                let Some(value) = args.get(index + 1) else {
-                    return Err("missing verify format after --format".into());
-                };
-                format = match value.as_str() {
-                    "json" | "JSON" => VerifyFormat::Json,
-                    "text" | "TEXT" => VerifyFormat::Text,
-                    "markdown" | "MARKDOWN" => VerifyFormat::Markdown,
-                    _ => {
-                        return Err(unsupported(format!(
-                            "unsupported verify format option: --format {value}"
-                        )));
-                    }
-                };
-                index += 1;
+            "--reference" => {
+                if reference.replace(value()?.to_string()).is_some() {
+                    return Err("provide --reference only once".into());
+                }
+                continue;
             }
-            value if value.starts_with("--format=") || value.starts_with("FORMAT=") => {
-                return Err(unsupported(format!(
-                    "unsupported verify format option: {value}"
-                )));
+            "--json" => "json",
+            "--shareable-report" => "markdown",
+            "--format" => value()?,
+            s if s.starts_with("--format=") || s.starts_with("FORMAT=") => {
+                s.split_once('=').map_or("", |(_, v)| v)
             }
-            value if value.starts_with('-') => {
-                return Err(unsupported(format!("unsupported verify option: {value}")));
+            s if s.starts_with('-') => {
+                return Err(unsupported(format!("unsupported verify option: {s}")));
             }
             command => {
+                if !pairs.is_empty() || bytewise || reference.is_some() {
+                    return Err("use --files LEFT RIGHT for each pair. File options cannot be combined with a Picard command".into());
+                }
                 return Ok(VerifyInvocation::Run {
-                    format,
-                    command: command.to_string(),
-                    args: args[index + 1..].to_vec(),
+                    format: format.unwrap_or(VerifyFormat::Text),
+                    input: VerifyInput::Execute {
+                        command: command.to_string(),
+                        args: iter.map(str::to_string).collect(),
+                    },
+                    report_dir,
                 });
             }
+        };
+        let selected = match next_format.to_ascii_lowercase().as_str() {
+            "json" => VerifyFormat::Json,
+            "text" => VerifyFormat::Text,
+            "markdown" => VerifyFormat::Markdown,
+            "html" => VerifyFormat::Html,
+            "junit" => VerifyFormat::Junit,
+            _ => {
+                return Err(unsupported(format!(
+                    "unsupported verify format option: {next_format}"
+                )));
+            }
+        };
+        if format.replace(selected).is_some_and(|old| old != selected) {
+            return Err(
+                "choose one stdout format or use --report-dir to save multiple formats".into(),
+            );
         }
-        index += 1;
     }
-
-    Err(
-        "usage: turbo-picard verify [--json | --shareable-report] <PicardCommand> [KEY=VALUE ...]"
-            .into(),
-    )
+    if pairs.is_empty() {
+        return Err("usage: turbo-picard verify [OPTIONS] <PicardCommand> [KEY=VALUE ...] or verify --files LEFT RIGHT".into());
+    }
+    if bytewise && reference.is_some() {
+        return Err("--reference is not used with --bytewise".into());
+    }
+    Ok(VerifyInvocation::Run {
+        format: format.unwrap_or(VerifyFormat::Text),
+        input: VerifyInput::Files {
+            pairs,
+            reference,
+            bytewise,
+        },
+        report_dir,
+    })
 }
 
-fn run_verify(format: VerifyFormat, command: &str, args: &[String]) -> Result<i32, CommandError> {
-    let cwd =
-        env::current_dir().map_err(|error| format!("cannot read working directory: {error}"))?;
-    let (report, _) = mcp_verify::run_verify_report(command, args, &cwd)?;
+fn run_verify(
+    format: VerifyFormat,
+    input: &VerifyInput,
+    report_dir: Option<&str>,
+) -> Result<i32, CommandError> {
+    if let Some(dir) = report_dir
+        && Path::new(dir).symlink_metadata().is_ok()
+    {
+        return Err(format!("report directory already exists: {dir}. Choose a new path.").into());
+    }
+    let report = match input {
+        VerifyInput::Execute { command, args } => {
+            let cwd = env::current_dir()
+                .map_err(|error| format!("cannot read working directory: {error}"))?;
+            mcp_verify::run_verify_report(command, args, &cwd)?.0
+        }
+        VerifyInput::Files {
+            pairs,
+            reference,
+            bytewise,
+        } => mcp_verify::compare_existing(pairs, reference.as_deref(), *bytewise)?,
+    };
+    let public = verify_report::PublicReport::from_private(&report);
+    if let Some(dir) = report_dir {
+        public.write_bundle(Path::new(dir), &report)?;
+        eprintln!("Saved verification reports in {dir}. Keep private.json local.");
+    }
     let rendered = match format {
         VerifyFormat::Text => mcp_verify::format_verify_human(&report),
         VerifyFormat::Json => {
             serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?
         }
-        VerifyFormat::Markdown => mcp_verify::format_verify_shareable_markdown(&report),
+        VerifyFormat::Markdown => public.markdown(),
+        VerifyFormat::Html => public.html(),
+        VerifyFormat::Junit => public.junit(),
     };
     println!("{rendered}");
-    let exit_code = match report["verdict"].as_str() {
+    Ok(match report["verdict"].as_str() {
         Some("pass") => 0,
         Some("unavailable") => 2,
         _ => 1,
-    };
-    Ok(exit_code)
+    })
 }
 
 fn parse_report_args(
@@ -2112,8 +2201,9 @@ fn run_sortsam(args: &[String]) -> Result<(), CommandError> {
         sort_order,
         compression_level,
         reference.as_deref(),
+        create_md5_file,
     )? {
-        write_requested_sidecars(&output, create_md5_file, create_index)?;
+        write_requested_sidecars(&output, false, create_index)?;
         return Ok(());
     }
 
@@ -2195,16 +2285,12 @@ fn try_raw_copy_sortsam(
     sort_order: SortOrder,
     compression_level: Option<u32>,
     reference: Option<&str>,
+    create_md5_file: bool,
 ) -> Result<bool, CommandError> {
     if compression_level.is_some()
         || hts_io::path_format(input) != hts_io::path_format(output)
         || !hts_io::is_hts_container_input(input)
     {
-        return Ok(false);
-    }
-    let input_path = fs::canonicalize(input).unwrap_or_else(|_| std::path::PathBuf::from(input));
-    let output_path = fs::canonicalize(output).unwrap_or_else(|_| std::path::PathBuf::from(output));
-    if input_path == output_path {
         return Ok(false);
     }
     let reader = open_bam_reader_with_reference(input, reference)?;
@@ -2219,7 +2305,7 @@ fn try_raw_copy_sortsam(
         return Ok(false);
     }
     drop(reader);
-    fs::copy(input, output).map_err(|error| error.to_string())?;
+    hts_io::copy_alignment(input, output, create_md5_file).map_err(|error| error.to_string())?;
     Ok(true)
 }
 
@@ -18515,9 +18601,7 @@ fn write_requested_sidecars(
 }
 
 fn write_md5_sidecar(output: &str) -> Result<(), String> {
-    let bytes = fs::read(output).map_err(|error| error.to_string())?;
-    let digest = md5::compute(bytes);
-    fs::write(format!("{output}.md5"), format!("{digest:x}")).map_err(|error| error.to_string())
+    hts_io::write_md5_sidecar(output).map_err(|error| error.to_string())
 }
 
 fn picard_reference_command_names() -> &'static [&'static str] {
@@ -19208,7 +19292,6 @@ mod tests {
                 records.push(r2);
             };
 
-            // Reads crossing split boundaries (span=120 -> splits at 120, 240, 360)
             push_pair(
                 b"p_cross_120",
                 0,
@@ -19218,7 +19301,6 @@ mod tests {
                 &chr1_seq.as_bytes()[140..175],
                 0,
             );
-            // Read with mismatches near boundary 240
             push_pair(
                 b"p_mismatch_240",
                 0,
@@ -19228,7 +19310,6 @@ mod tests {
                 &chr1_seq.as_bytes()[280..315],
                 0,
             );
-            // Duplicate pair
             push_pair(
                 b"p_dup",
                 0,
@@ -19238,7 +19319,6 @@ mod tests {
                 &chr1_seq.as_bytes()[280..315],
                 0x400,
             );
-            // chr2 boundary crossing (span=120 -> split at 120)
             push_pair(
                 b"p_chr2_cross",
                 1,
@@ -19249,7 +19329,6 @@ mod tests {
                 0,
             );
 
-            // Unplaced unmapped read
             let mut unmapped = bam::Record::new();
             unmapped.set(b"unplaced", None, b"ACGTACGTACGT", &[30; 12]);
             unmapped.set_flags(0x4);

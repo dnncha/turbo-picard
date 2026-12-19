@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
-const OUTPUT_TAIL_BYTES: usize = 16 * 1024;
+pub(crate) const OUTPUT_TAIL_BYTES: usize = 16 * 1024;
 pub(crate) const REPORT_SUBCOMMANDS: [&str; 7] = [
     "capabilities",
     "doctor",
@@ -17,7 +17,7 @@ pub(crate) const REPORT_SUBCOMMANDS: [&str; 7] = [
     "AccelerationStatus",
 ];
 
-const INSTRUCTIONS: &str = "turbo-picard runs selected Picard commands natively (including MarkDuplicates, SortSam, MergeSamFiles, CollectWgsMetrics, CollectHsMetrics, CollectRnaSeqMetrics, CollectMultipleMetrics, FixMateInformation, SamToFastq, FastqToSam, ValidateSamFile, and LiftoverVcf) and delegates the rest to upstream Picard when fallback_ready is true. Use it for any Picard or GATK-wrapped Picard task (picard, picard.jar, gatk MarkDuplicates, gatk CollectWgsMetrics, and similar). Call explain with the exact command and arguments (KEY=VALUE, --kebab-case, bare boolean flags, or -I style) first. Call verify before switching a workflow step to prove native output parity against upstream Picard in isolated temporary directories. Use run when status is native, or partial-native with options inside native_scope, or when fallback_ready is true. Otherwise install upstream Picard (doctor gives the hint) or call Picard directly. run refuses to overwrite inputs or existing outputs unless overwrite is true.";
+const INSTRUCTIONS: &str = "turbo-picard runs selected Picard commands natively (including MarkDuplicates, SortSam, MergeSamFiles, CollectWgsMetrics, CollectHsMetrics, CollectRnaSeqMetrics, CollectMultipleMetrics, FixMateInformation, SamToFastq, FastqToSam, ValidateSamFile, and LiftoverVcf) and delegates the rest to upstream Picard when fallback_ready is true. Use it for any Picard or GATK-wrapped Picard task (picard, picard.jar, gatk MarkDuplicates, gatk CollectWgsMetrics, and similar). Call explain with the exact command and arguments (KEY=VALUE, --kebab-case, bare boolean flags, or -I style) first. Call verify before switching a workflow step to prove native output parity against upstream Picard in isolated temporary directories. Use run when status is native, or partial-native with options inside native_scope, or when fallback_ready is true. Otherwise install upstream Picard (doctor gives the hint) or call Picard directly. run refuses input collisions. Set overwrite=true only to replace an existing output.";
 
 pub(crate) fn serve() -> i32 {
     let stdin = io::stdin();
@@ -373,38 +373,7 @@ fn guard_outputs(
     cwd: &Path,
     overwrite: bool,
 ) -> Result<Vec<String>, String> {
-    let declared = crate::agent_contract::declared_outputs(command, args)?;
-    let inputs = crate::agent_contract::declared_inputs(command, args)?;
-    let mut outputs = Vec::new();
-    for declared_output in &declared {
-        let Some((_, value)) = declared_output.split_once('=') else {
-            continue;
-        };
-        if value == "/dev/stdout" || value == "-" {
-            continue;
-        }
-        let path = cwd.join(value);
-        if inputs
-            .iter()
-            .any(|input| same_path(&cwd.join(input), &path))
-        {
-            return Err(format!("refusing to run: output {value} is also an input"));
-        }
-        if path.exists() && !overwrite {
-            return Err(format!(
-                "refusing to overwrite existing output {value}; choose a new path or pass overwrite=true"
-            ));
-        }
-        outputs.push(value.to_string());
-    }
-    Ok(outputs)
-}
-
-fn same_path(left: &Path, right: &Path) -> bool {
-    match (left.canonicalize(), right.canonicalize()) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => left == right,
-    }
+    crate::agent_contract::check_paths(command, args, cwd, Some(overwrite))
 }
 
 pub(crate) fn tail(text: &str) -> String {
@@ -584,6 +553,38 @@ mod tests {
             .unwrap(),
             ["marked.bam", "metrics.txt"]
         );
+    }
+
+    #[test]
+    fn run_checks_implicit_outputs_sidecars_and_hard_linked_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        for path in ["sample.bai", "ref.dict", "result.bam.md5", "input.bam"] {
+            std::fs::write(dir.path().join(path), b"protected").unwrap();
+        }
+        for (command, args) in [
+            ("BuildBamIndex", vec!["I=sample.bam"]),
+            ("CreateSequenceDictionary", vec!["R=ref.fa"]),
+            (
+                "SortSam",
+                vec!["I=input.bam", "O=sample.bam", "--create-index"],
+            ),
+            (
+                "SortSam",
+                vec!["I=input.bam", "O=result.bam", "CREATE_MD5_FILE=true"],
+            ),
+        ] {
+            let error = guard_outputs(command, &strings(&args), dir.path(), false).unwrap_err();
+            assert!(error.contains("overwrite"), "{error}");
+        }
+        std::fs::hard_link(dir.path().join("input.bam"), dir.path().join("alias.bam")).unwrap();
+        let error = guard_outputs(
+            "SortSam",
+            &strings(&["I=input.bam", "O=alias.bam"]),
+            dir.path(),
+            true,
+        )
+        .unwrap_err();
+        assert!(error.contains("also an input"), "{error}");
     }
 
     #[test]

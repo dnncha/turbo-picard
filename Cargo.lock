@@ -1101,7 +1101,7 @@ dependencies = [
 
 [[package]]
 name = "turbo-picard-cli"
-version = "0.1.23"
+version = "0.1.24"
 dependencies = [
  "assert_cmd",
  "crossbeam-channel",
@@ -1121,9 +1121,10 @@ dependencies = [
 
 [[package]]
 name = "turbo-picard-core"
-version = "0.1.23"
+version = "0.1.24"
 dependencies = [
  "expect-test",
+ "md5",
  "regex",
  "rust-htslib",
  "tempfile",
@@ -1132,10 +1133,9 @@ dependencies = [
 
 [[package]]
 name = "turbo-picard-markdup"
-version = "0.1.23"
+version = "0.1.24"
 dependencies = [
  "expect-test",
- "md5",
  "regex",
  "rust-htslib",
  "rustc-hash",

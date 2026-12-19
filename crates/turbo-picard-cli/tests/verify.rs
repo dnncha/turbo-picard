@@ -1,0 +1,288 @@
+use serde_json::Value;
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn cli(cwd: &Path) -> Command {
+    let mut cmd = Command::new(assert_cmd::cargo::cargo_bin!("turbo-picard"));
+    cmd.current_dir(cwd)
+        .env("TURBO_PICARD_DISABLE_AUTO_FALLBACK", "1")
+        .env_remove("TURBO_PICARD_FALLBACK_COMMAND")
+        .env_remove("PICARD_JAR");
+    cmd
+}
+
+fn verify(cwd: &Path, args: &[&str], code: i32) -> Output {
+    let output = cli(cwd).arg("verify").args(args).output().unwrap();
+    assert_eq!(output.status.code(), Some(code), "{output:?}");
+    output
+}
+
+fn report(output: &Output) -> Value {
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn files_supports_multiple_pairs_without_java_and_writes_reviewable_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let metrics = "# Run PRIVATE_401\n## METRICS CLASS\tExample\nLIBRARY\tCOUNT\nPRIVATE_402\t42\n";
+    fs::write(cwd.join("PRIVATE_403.txt"), metrics).unwrap();
+    fs::write(cwd.join("PRIVATE_404.txt"), metrics.replace("42\n", "43\n")).unwrap();
+    fs::write(cwd.join("first.raw"), [0, 1, 255]).unwrap();
+    fs::write(cwd.join("second.raw"), [0, 1, 255]).unwrap();
+    let args = [
+        "--json",
+        "--files",
+        "first.raw",
+        "second.raw",
+        "--files",
+        "PRIVATE_403.txt",
+        "PRIVATE_404.txt",
+        "--report-dir",
+        "audit",
+    ];
+    let json = report(&verify(cwd, &args, 1));
+    assert_eq!(json["summary"]["total"], 2);
+    assert_eq!(json["summary"]["mismatched"], 1);
+    assert_eq!(json["outputs"][0]["matched"], true);
+    assert_eq!(json["outputs"][1]["kind"], "picard_metrics");
+    assert!(
+        json["outputs"][1]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("COUNT")
+    );
+    assert_eq!(json["outputs"][1]["records_compared"], 2);
+    assert_eq!(json["outputs"][1]["compared_with"], "PRIVATE_404.txt");
+    assert!(json.get("speedup").is_none() && json.get("turbo").is_none());
+    let audit = cwd.join("audit");
+    let private: Value =
+        serde_json::from_slice(&fs::read(audit.join("private.json")).unwrap()).unwrap();
+    assert_eq!(private, json);
+    for file in ["summary.md", "report.html", "junit.xml"] {
+        let body = fs::read_to_string(audit.join(file)).unwrap();
+        assert!(!body.contains("PRIVATE_") && !body.contains("first.raw"));
+        assert!(body.contains("Metrics"));
+        if file == "report.html" {
+            assert!(body.contains("1 of 2 checks passed"));
+            assert!(body.contains("default-src 'none'"));
+            assert!(!body.contains("<script"));
+        } else if file == "junit.xml" {
+            assert!(body.contains("failures=\"1\"") && body.contains("tests=\"2\""));
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(audit.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+    fs::write(audit.join("private.json"), "keep").unwrap();
+    verify(cwd, &args, 2);
+    assert_eq!(
+        fs::read_to_string(audit.join("private.json")).unwrap(),
+        "keep"
+    );
+    fs::write(
+        cwd.join("PRIVATE_404.txt"),
+        metrics.replace("PRIVATE_401", "HOST_2"),
+    )
+    .unwrap();
+    verify(cwd, &args[..7], 0);
+    verify(
+        cwd,
+        &[
+            "--bytewise",
+            "--files",
+            "PRIVATE_403.txt",
+            "PRIVATE_404.txt",
+        ],
+        1,
+    );
+}
+
+#[test]
+fn invalid_inputs_never_yield_success_or_reveal_a_private_report_as_public() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    fs::write(cwd.join("a.txt"), "sensitive").unwrap();
+    fs::hard_link(cwd.join("a.txt"), cwd.join("link.txt")).unwrap();
+    for args in [
+        vec!["--files", "a.txt", "./a.txt"],
+        vec!["--files", "a.txt", "link.txt"],
+        vec!["--files", "a.txt"],
+        vec!["--files", "a.txt", "missing"],
+        vec!["--files", "a.txt", ". "],
+        vec!["--files", "a.txt", "link.txt", "SortSam"],
+        vec!["--reference", "ref.fa", "SortSam"],
+        vec!["--bytewise", "SortSam"],
+        vec!["--shareable-report", "--json", "SortSam"],
+        vec!["--format", "junit", "--format", "json", "SortSam"],
+        vec!["--report-dir", "existing", "--report-dir", "new", "SortSam"],
+        vec!["EstimateLibraryComplexity", "I=in.bam", "O=out.txt"],
+    ] {
+        let result = verify(cwd, &args, 2);
+        assert!(!String::from_utf8_lossy(&result.stdout).contains("sensitive"));
+    }
+    let unavailable = verify(
+        cwd,
+        &["--format=junit", "SortSam", "I=in.bam", "O=out.bam"],
+        2,
+    );
+    assert!(String::from_utf8_lossy(&unavailable.stdout).contains("errors=\"1\""));
+}
+
+#[test]
+fn alignment_comparison_checks_order_fields_and_tags_and_names_the_first_difference() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let sam = "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:100\n@RG\tID:test\tSM:pat\nSECRET_READ\t0\tchr1\t5\t60\t3M\t*\t0\t0\tACT\tFFF\tNM:i:0\tRG:Z:test\n";
+    fs::write(cwd.join("a.sam"), sam).unwrap();
+    let args = ["--json", "--files", "a.sam", "b.sam"];
+    fs::write(
+        cwd.join("b.sam"),
+        sam.replace("NM:i:0\tRG:Z:test", "RG:Z:test\tNM:i:0"),
+    )
+    .unwrap();
+    let same = report(&verify(cwd, &args, 0));
+    assert_eq!(same["outputs"][0]["records_compared"], 1);
+    for (from, to, field) in [
+        ("SM:pat", "SM:other", "@RG"),
+        ("LN:100", "LN:101", "@SQ"),
+        ("coordinate", "queryname", "sort order"),
+        ("SECRET_READ", "OTHER", "read name"),
+        ("READ\t0", "READ\t1024", "flags"),
+        ("\t5\t", "\t6\t", "position"),
+        ("\t60\t", "\t55\t", "mapping quality"),
+        ("3M", "2M1S", "CIGAR"),
+        ("ACT", "ACG", "sequence"),
+        ("FFF", "FF!", "qualities"),
+        ("NM:i:0", "NM:i:1", "tag NM"),
+    ] {
+        fs::write(cwd.join("b.sam"), sam.replace(from, to)).unwrap();
+        let diff = report(&verify(cwd, &args, 1));
+        let detail = diff["outputs"][0]["detail"].as_str().unwrap();
+        assert!(
+            detail.contains(field) && !detail.contains("SECRET_READ"),
+            "{detail} should mention {field}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn implicit_outputs_never_touch_existing_files_and_failed_native_runs_skip_upstream() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let script = cwd.join("test-upstream");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ntouch launched\nexec \"{}\" \"$@\"\n",
+            assert_cmd::cargo::cargo_bin!("turbo-picard").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |args: &[&str]| {
+        cli(cwd)
+            .env("TURBO_PICARD_FALLBACK_COMMAND", &script)
+            .args(["verify", "--json"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/markduplicates/basic/input.sam");
+    fs::copy(fixture, cwd.join("data.sam")).unwrap();
+    let make = cli(cwd)
+        .args(["SortSam", "I=data.sam", "O=data.bam", "SO=coordinate"])
+        .output()
+        .unwrap();
+    assert!(make.status.success(), "{make:?}");
+    fs::write(cwd.join("ref.fa"), ">test\nAC\n").unwrap();
+    for (args, protected) in [
+        (["BuildBamIndex", "I=data.bam"], "data.bai"),
+        (["CreateSequenceDictionary", "R=ref.fa"], "ref.dict"),
+    ] {
+        fs::write(cwd.join(protected), "sentinel").unwrap();
+        let result = run(&args);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(fs::read_to_string(cwd.join(protected)).unwrap(), "sentinel");
+        assert_ne!(report(&result)["outputs"][0]["kind"], "stdout");
+        fs::remove_file(cwd.join("launched")).unwrap();
+    }
+    let before = fs::read(cwd.join("data.bam")).unwrap();
+    for args in [
+        vec!["FixMateInformation", "I=data.bam"],
+        vec!["RevertSam", "I=data.bam", "OM=map.tsv"],
+        vec![
+            "CollectMultipleMetrics",
+            "I=data.bam",
+            "O=out",
+            "EXT=/../../x",
+        ],
+    ] {
+        assert_eq!(run(&args).status.code(), Some(2));
+        assert!(!cwd.join("launched").exists());
+    }
+    let failure = run(&["SortSam", "I=missing.bam", "O=result.bam", "SO=coordinate"]);
+    assert_eq!(failure.status.code(), Some(1), "{failure:?}");
+    assert!(!cwd.join("launched").exists());
+    assert_eq!(report(&failure)["picard"]["skipped"], true);
+    assert!(report(&failure).get("speedup").is_none());
+    assert_eq!(fs::read(cwd.join("data.bam")).unwrap(), before);
+}
+
+#[test]
+fn native_execution_protects_inputs_from_outputs_and_sidecars() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let original = include_bytes!("../../../fixtures/markduplicates/basic/input.sam");
+    for (alias, args) in [
+        (
+            "other.sam",
+            vec!["SortSam", "I=in.sam", "O=other.sam", "SO=coordinate"],
+        ),
+        ("in.sam", vec!["CleanSam", "I=in.sam", "O=in.sam"]),
+        (
+            "metric.txt",
+            vec!["MarkDuplicates", "I=in.sam", "O=marked.bam", "M=metric.txt"],
+        ),
+        (
+            "out.bam.md5",
+            vec![
+                "SortSam",
+                "I=in.sam",
+                "O=out.bam",
+                "SO=coordinate",
+                "CREATE_MD5_FILE=true",
+            ],
+        ),
+        (
+            "out.bai",
+            vec![
+                "SortSam",
+                "I=in.sam",
+                "O=out.bam",
+                "SO=coordinate",
+                "CREATE_INDEX=true",
+            ],
+        ),
+    ] {
+        let input = cwd.join("in.sam");
+        fs::write(&input, original).unwrap();
+        if alias != "in.sam" {
+            fs::hard_link(&input, cwd.join(alias)).unwrap();
+        }
+        let output = cli(cwd).args(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?} {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("also an input"),
+            "{output:?}"
+        );
+        assert_eq!(fs::read(&input).unwrap(), original);
+        assert!(!cwd.join("out.bam").exists());
+    }
+}

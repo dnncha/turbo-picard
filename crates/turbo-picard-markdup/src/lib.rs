@@ -2961,7 +2961,7 @@ fn try_run_single_bam_no_duplicate_fast_path(
         fs::remove_file(&config.output)?;
     }
     if copy_input_on_success {
-        fs::copy(&config.input, &config.output)?;
+        hts_io::copy_alignment(&config.input, &config.output, config.create_md5_file)?;
     } else if let Some(temp_output) = temp_output.as_deref() {
         fs::rename(temp_output, &config.output)?;
     }
@@ -2971,7 +2971,7 @@ fn try_run_single_bam_no_duplicate_fast_path(
         &config.metrics_file,
         metrics_text_for_libraries(library_summaries),
     )?;
-    if config.create_md5_file {
+    if config.create_md5_file && !copy_input_on_success {
         write_md5_sidecar(&config.output)?;
     }
     if config.create_index {
@@ -3858,9 +3858,7 @@ fn picard_bai_path(output: &str) -> String {
 }
 
 fn write_md5_sidecar(output: &str) -> Result<(), MarkDuplicatesError> {
-    let bytes = fs::read(output)?;
-    let digest = md5::compute(bytes);
-    fs::write(format!("{output}.md5"), format!("{digest:x}"))?;
+    hts_io::write_md5_sidecar(output)?;
     Ok(())
 }
 
@@ -6024,8 +6022,6 @@ mod optical_hot_path_tests {
         let mut summary = libraries.summary(lib_id).clone();
         let mut decisions = DecisionStore::new(4, &config, tmp.path()).unwrap();
 
-        // Two distinct templates in the same RG with identical optical coords (tile/x/y)
-        // and scores must stay a 2-template duplicate set (never coalesced by hash).
         let entries = [
             CompactPairEntry {
                 first_ordinal: 0,
@@ -6079,7 +6075,6 @@ mod optical_hot_path_tests {
         assert_eq!(rows[2].1.duplicate_set_size, Some(2));
         assert_eq!(rows[2].1.duplicate_set_index, Some(0));
 
-        // Paired record with empty QNAME token still dominates a fragment with empty QNAME in same RG.
         let mut frag_decisions = DecisionStore::new(2, &config, tmp.path()).unwrap();
         let mut frag_summary = libraries.summary(lib_id).clone();
         let paired_member = ExternalPlanRecord {
@@ -6240,9 +6235,6 @@ mod optical_hot_path_tests {
         let mut key = Vec::new();
         let mut payload = Vec::new();
 
-        // Pair A: highest optical tie-break (tile 1101, x=100, y=100) among equal scores -> representative
-        // Pair B: optical duplicate of A (tile 1101, x=120, y=120)
-        // Pair C: library duplicate (tile 1101, x=5000, y=5000)
         let templates = [
             (0_u64, 1_u64, b"SIM:1:FC:1:1101:5000:5000".as_slice()),
             (2, 3, b"SIM:1:FC:1:1101:100:100".as_slice()),
@@ -6311,14 +6303,11 @@ mod optical_hot_path_tests {
             rows.push(item);
         }
         assert_eq!(rows.len(), 6);
-        // ordinals 2, 3 are representative (tie-break won on tile/x/y), not duplicate, DI=2, DS=3
         assert_eq!(rows[2].1.flags & EXTERNAL_DECISION_DUPLICATE, 0);
         assert_eq!(rows[2].1.duplicate_set_index, Some(2));
         assert_eq!(rows[2].1.duplicate_set_size, Some(3));
-        // ordinals 0, 1 are library duplicates
         assert_ne!(rows[0].1.flags & EXTERNAL_DECISION_DUPLICATE, 0);
         assert_eq!(rows[0].1.flags & EXTERNAL_DECISION_OPTICAL, 0);
-        // ordinals 4, 5 are optical duplicates
         assert_ne!(rows[4].1.flags & EXTERNAL_DECISION_DUPLICATE, 0);
         assert_ne!(rows[4].1.flags & EXTERNAL_DECISION_OPTICAL, 0);
     }

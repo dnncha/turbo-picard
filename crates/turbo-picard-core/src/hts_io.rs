@@ -174,6 +174,70 @@ pub fn writer_format_for_output(output: &str) -> Result<Format, HtsIoError> {
     output_format_for_path(output, "output")
 }
 
+pub fn same_path(left: &Path, right: &Path) -> bool {
+    #[cfg(unix)]
+    if let (Ok(a), Ok(b)) = (left.metadata(), right.metadata()) {
+        use std::os::unix::fs::MetadataExt;
+        return a.dev() == b.dev() && a.ino() == b.ino();
+    }
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
+}
+
+pub fn write_md5_sidecar(output: &str) -> std::io::Result<()> {
+    stream_with_sidecar(std::fs::File::open(output)?, std::io::sink(), output)
+}
+
+pub fn copy_alignment(input: &str, output: &str, create_md5: bool) -> std::io::Result<()> {
+    if same_path(Path::new(input), Path::new(output)) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "alignment output is also an input",
+        ));
+    }
+    if !create_md5 {
+        std::fs::copy(input, output)?;
+        return Ok(());
+    }
+    let file = std::fs::File::open(input)?;
+    let permissions = file.metadata()?.permissions();
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).truncate(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(permissions.mode() & 0o777);
+    }
+    let out = options.open(output)?;
+    out.set_permissions(permissions)?;
+    stream_with_sidecar(file, out, output)
+}
+
+fn stream_with_sidecar(
+    mut file: std::fs::File,
+    mut out: impl std::io::Write,
+    output: &str,
+) -> std::io::Result<()> {
+    use std::io::Read as _;
+    let mut context = md5::Context::new();
+    let mut buffer = vec![0u8; 256 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                out.write_all(&buffer[..n])?;
+                context.consume(&buffer[..n]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    out.flush()?;
+    std::fs::write(format!("{output}.md5"), format!("{:x}", context.finalize()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,5 +269,33 @@ mod tests {
     #[test]
     fn bam_does_not_require_reference() {
         assert_eq!(resolve_reference_sequence("shard.bam", None).unwrap(), None);
+    }
+
+    #[test]
+    fn sidecar_hashes_the_complete_file_across_buffer_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample.dat");
+        let output = file.to_str().unwrap();
+        for size in [0, 1, 262_143, 262_144, 262_145, 1_048_595] {
+            let bytes: Vec<_> = (0_u8..=255).cycle().take(size).collect();
+            std::fs::write(&file, &bytes).unwrap();
+            write_md5_sidecar(output).unwrap();
+            let copy = dir.path().join("copy.dat");
+            let destination = copy.to_str().unwrap();
+            copy_alignment(output, destination, true).unwrap();
+            assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+            assert_eq!(
+                std::fs::read_to_string(format!("{destination}.md5")).unwrap(),
+                format!("{:x}", md5::compute(&bytes))
+            );
+            assert_eq!(
+                std::fs::read_to_string(format!("{output}.md5")).unwrap(),
+                format!("{:x}", md5::compute(bytes))
+            );
+        }
+        std::fs::remove_file(&file).unwrap();
+        let before = std::fs::read(format!("{output}.md5")).unwrap();
+        assert!(write_md5_sidecar(output).is_err());
+        assert_eq!(std::fs::read(format!("{output}.md5")).unwrap(), before);
     }
 }

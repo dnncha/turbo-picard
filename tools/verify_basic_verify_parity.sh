@@ -91,4 +91,49 @@ if printf '%s\n' "$share_output" | grep -qF 'secret_input_sample.sam'; then
   exit 1
 fi
 
+cp "$work_dir/secret_input_sample.sam" "$work_dir/other.sam"
+"$turbo_bin" verify --files "$work_dir/secret_input_sample.sam" "$work_dir/other.sam" \
+  --report-dir "$work_dir/result" --json > "$work_dir/result.json"
+python3 - "$work_dir" <<'PYTEST'
+import json
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+root = Path(sys.argv[1])
+bundle = root / "result"
+report = json.loads((root / "result.json").read_text())
+assert report == json.loads((bundle / "private.json").read_text())
+assert report["verdict"] == "pass" and report["outputs"][0]["records_compared"] == 3
+suite = ET.parse(bundle / "junit.xml").getroot()
+assert suite.attrib["tests"] == "1" and suite.attrib["errors"] == suite.attrib["failures"] == "0"
+for filename in ("report.html", "junit.xml", "summary.md"):
+    content = (bundle / filename).read_text()
+    assert "secret_input_sample" not in content and str(root) not in content
+PYTEST
+
+prefix="${TURBO_PICARD_CONDA_PREFIX:-${MAMBA_ROOT_PREFIX:-}/envs/turbo-picard-ci}"
+if [[ -n "${TURBO_PICARD_CONDA_PREFIX:-}" || -d "$prefix" ]]; then
+  runner="$(command -v micromamba || command -v mamba)"
+  TURBO_PICARD_FALLBACK_COMMAND="\"$runner\" run -p \"$prefix\" picard" \
+    "$turbo_bin" verify --json --report-dir "$work_dir/live" SortSam \
+    I="$work_dir/secret_input_sample.sam" O="$work_dir/should_not_exist.sam" \
+    SORT_ORDER=queryname VALIDATION_STRINGENCY=SILENT QUIET=true > "$work_dir/live.json" || {
+      cat "$work_dir/live.json" >&2
+      exit 1
+    }
+  test ! -e "$work_dir/should_not_exist.sam"
+  python3 - "$work_dir/live.json" <<'PYTEST'
+import json
+import sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_text())
+assert report["verdict"] == "pass"
+assert report["turbo"]["exit_code"] == report["picard"]["exit_code"] == 0
+assert report["outputs"][0]["records_compared"] == 3
+print("verify compared all three SortSam records with upstream Picard")
+PYTEST
+fi
+
 echo "verify parity check passed"

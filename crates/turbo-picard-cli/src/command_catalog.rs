@@ -363,6 +363,12 @@ pub(crate) fn dispatch_native(
         println!("{} {}", spec.name, env!("CARGO_PKG_VERSION"));
         return 0;
     }
+    if let Err(message) =
+        crate::agent_contract::check_paths(spec.name, command_args, std::path::Path::new("."), None)
+    {
+        eprintln!("{message}");
+        return 2;
+    }
     let result = match spec.handler {
         CommandHandler::Standard(run) => run(command_args).map(|()| 0),
         CommandHandler::CustomExit(run) => run(command_args),
