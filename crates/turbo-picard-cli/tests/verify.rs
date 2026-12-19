@@ -295,6 +295,46 @@ mod verification {
     }
 
     #[test]
+    fn read_group_fastqs_cannot_replace_the_input_or_merge_distinct_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let input = cwd.join("source.sam");
+        let text = concat!(
+            "@HD\tVN:1.6\tSO:queryname\n",
+            "@SQ\tSN:chr1\tLN:100\n",
+            "@RG\tID:one\tSM:test\tPU:unit 1\n",
+            "@RG\tID:two\tSM:test\tPU:unit_1\n",
+            "read1\t4\t*\t0\t0\t*\t*\t0\t0\tACGT\tFFFF\tRG:Z:one\n",
+            "read2\t4\t*\t0\t0\t*\t*\t0\t0\tTGCA\tFFFF\tRG:Z:two\n",
+        );
+        let run = || {
+            cli(cwd)
+                .args([
+                    "SamToFastq",
+                    "I=source.sam",
+                    "OUTPUT_PER_RG=true",
+                    "OUTPUT_DIR=.",
+                ])
+                .output()
+                .unwrap()
+        };
+        fs::write(&input, text).unwrap();
+        let result = run();
+        assert!(!result.status.success(), "{result:?}");
+        assert!(!cwd.join("unit_1_1.fastq").exists());
+        let one = text
+            .lines()
+            .filter(|l| !l.contains(":two"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(&input, &one).unwrap();
+        fs::hard_link(&input, cwd.join("unit_1_1.fastq")).unwrap();
+        assert!(!run().status.success());
+        assert_eq!(fs::read_to_string(input).unwrap(), one);
+    }
+
+    #[test]
     fn offline_demo_checks_the_installed_binary_against_saved_upstream_outputs() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path();

@@ -497,6 +497,74 @@ mod tests {
     }
 
     #[test]
+    fn run_guards_every_selected_metrics_output_and_vcf_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let input = cwd.join("in.bam");
+        std::fs::write(&input, b"preserve").unwrap();
+        for (command, extra, output) in [
+            (
+                "CollectMultipleMetrics",
+                "PROGRAM=CollectWgsMetrics",
+                "new.wgs_metrics.txt",
+            ),
+            (
+                "CollectMultipleMetrics",
+                "PROGRAM=CollectInsertSizeMetrics",
+                "new.insert_size_histogram.pdf",
+            ),
+            (
+                "CollectSamErrorMetrics",
+                "ERROR_METRICS=null",
+                "new.error_by_all.txt",
+            ),
+            ("SortVcf", "CREATE_INDEX=true", "new.idx"),
+        ] {
+            let path = cwd.join(output);
+            std::fs::write(&path, b"existing").unwrap();
+            let mut args = strings(&["I=in.bam", "O=new", extra]);
+            if command != "SortVcf" {
+                args.push("EXT=.txt".to_string());
+            }
+            if command == "CollectSamErrorMetrics" {
+                args.push("ERROR_METRICS=ERROR".to_string());
+            }
+            assert!(
+                guard_outputs(command, &args, cwd, false)
+                    .unwrap_err()
+                    .contains("overwrite"),
+                "{output}"
+            );
+            assert!(guard_outputs(command, &args, cwd, true).is_ok(), "{output}");
+            std::fs::remove_file(&path).unwrap();
+            std::fs::hard_link(&input, &path).unwrap();
+            assert!(
+                guard_outputs(command, &args, cwd, true)
+                    .unwrap_err()
+                    .contains("also an input"),
+                "{output}"
+            );
+            std::fs::remove_file(&path).unwrap();
+        }
+        let args = strings(&["I=in.bam", "O=result", "PROGRAM=CollectQualityYieldMetrics"]);
+        std::fs::write(cwd.join("result.wgs_metrics"), b"unrelated").unwrap();
+        assert!(guard_outputs("CollectMultipleMetrics", &args, cwd, false).is_ok());
+    }
+
+    #[test]
+    fn new_paths_with_equivalent_parent_directories_cannot_collide() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        std::fs::create_dir(cwd.join("nested")).unwrap();
+        let args = strings(&["I=in.bam", "O=new.bam", "M=nested/../new.bam"]);
+        assert!(
+            guard_outputs("MarkDuplicates", &args, cwd, true)
+                .unwrap_err()
+                .contains("duplicate output")
+        );
+    }
+
+    #[test]
     fn run_rejects_reports_and_unknown_commands() {
         let mut arguments = Map::new();
         arguments.insert("command".to_string(), json!("explain"));

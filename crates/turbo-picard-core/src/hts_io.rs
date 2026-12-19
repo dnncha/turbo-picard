@@ -174,16 +174,30 @@ pub fn writer_format_for_output(output: &str) -> Result<Format, HtsIoError> {
     output_format_for_path(output, "output")
 }
 
+fn resolved_path(path: &Path) -> std::path::PathBuf {
+    if let Ok(existing) = path.canonicalize() {
+        return existing;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        if let Ok(base) = parent.canonicalize() {
+            return base.join(name);
+        }
+    }
+    path.to_owned()
+}
+
 pub fn same_path(left: &Path, right: &Path) -> bool {
     #[cfg(unix)]
     if let (Ok(a), Ok(b)) = (left.metadata(), right.metadata()) {
         use std::os::unix::fs::MetadataExt;
         return a.dev() == b.dev() && a.ino() == b.ino();
     }
-    match (left.canonicalize(), right.canonicalize()) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => left == right,
-    }
+    left == right || resolved_path(left) == resolved_path(right)
 }
 
 pub fn write_md5_sidecar(output: &str) -> std::io::Result<()> {

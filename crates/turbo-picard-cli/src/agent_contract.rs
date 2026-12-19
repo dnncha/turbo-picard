@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 use turbo_picard_core::hts_io::same_path;
-use turbo_picard_core::picard_args::{ParsedPicardArg, parse_picard_args_for_command};
+use turbo_picard_core::picard_args::{
+    ParsedPicardArg, normalize_picard_args_for_command, parse_picard_args_for_command,
+};
 
 pub(crate) fn declared_outputs(command: &str, args: &[String]) -> Result<Vec<String>, String> {
     let parsed = parse_picard_args_for_command(command, args).map_err(|error| error.to_string())?;
@@ -37,6 +39,7 @@ fn is_input_argument(command: &str, key: &str) -> bool {
             | ("CollectHsMetrics", "BAIT_INTERVALS" | "TARGET_INTERVALS")
             | ("CollectRnaSeqMetrics", "REF_FLAT" | "RIBOSOMAL_INTERVALS")
             | ("LiftoverVcf", "CHAIN")
+            | ("CollectSamErrorMetrics", "VCF")
     )
 }
 
@@ -122,6 +125,56 @@ pub(crate) fn with_implicit_output(command: &str, parsed: &mut Vec<ParsedPicardA
     }
 }
 
+fn metrics_outputs(command: &str, args: &[String], prefix: &str) -> Result<Vec<String>, String> {
+    let args =
+        normalize_picard_args_for_command(command, args).map_err(|error| error.to_string())?;
+    let extension = crate::optional_scalar(&args, "FILE_EXTENSION")
+        .map_err(|error| error.to_string())?
+        .unwrap_or_default();
+    if command == "CollectSamErrorMetrics" {
+        return crate::sam_error_metrics::metric_paths(&args, prefix, &extension)
+            .map_err(|error| error.to_string());
+    }
+    let programs =
+        crate::collectmultiplemetrics_programs(&args).map_err(|error| error.to_string())?;
+    let mut paths = Vec::new();
+    for program in programs {
+        let suffixes: &[&str] = match program.as_str() {
+            "CollectAlignmentSummaryMetrics" => {
+                &[".alignment_summary_metrics", ".read_length_histogram.pdf"]
+            }
+            "CollectBaseDistributionByCycle" => &[
+                ".base_distribution_by_cycle_metrics",
+                ".base_distribution_by_cycle.pdf",
+            ],
+            "CollectGcBiasMetrics" => &[
+                ".gc_bias.detail_metrics",
+                ".gc_bias.summary_metrics",
+                ".gc_bias.pdf",
+            ],
+            "CollectInsertSizeMetrics" => &[".insert_size_metrics", ".insert_size_histogram.pdf"],
+            "CollectQualityYieldMetrics" => &[".quality_yield_metrics"],
+            "CollectWgsMetrics" => &[".wgs_metrics"],
+            "MeanQualityByCycle" => &[".quality_by_cycle_metrics", ".quality_by_cycle.pdf"],
+            "QualityScoreDistribution" => {
+                &[".quality_distribution_metrics", ".quality_distribution.pdf"]
+            }
+            _ => return Err(format!("unknown metrics outputs for {program}")),
+        };
+        for suffix in suffixes {
+            let ext = if suffix.ends_with(".pdf") {
+                ""
+            } else {
+                &extension
+            };
+            paths.push(crate::collectmultiplemetrics_metric_path(
+                prefix, suffix, ext,
+            ));
+        }
+    }
+    Ok(paths)
+}
+
 pub(crate) fn check_paths(
     command: &str,
     args: &[String],
@@ -155,6 +208,14 @@ pub(crate) fn check_paths(
             continue;
         }
         let mut candidates = vec![value.clone()];
+        if key == "OUTPUT" && matches!(command, "CollectMultipleMetrics" | "CollectSamErrorMetrics")
+        {
+            match metrics_outputs(command, args, value) {
+                Ok(paths) => candidates.extend(paths),
+                Err(message) if agent_overwrite.is_some() => return Err(message),
+                Err(_) => {}
+            }
+        }
         if enabled("CREATE_MD5_FILE")
             && matches!(
                 key,
@@ -163,13 +224,24 @@ pub(crate) fn check_paths(
         {
             candidates.push(format!("{value}.md5"));
         }
-        if enabled("CREATE_INDEX")
-            && key == "OUTPUT"
-            && value.to_ascii_lowercase().ends_with(".bam")
-        {
-            candidates.push(crate::picard_bai_path(value));
-            if agent_overwrite.is_some() {
-                candidates.push(format!("{value}.bai"));
+        if enabled("CREATE_INDEX") && key == "OUTPUT" {
+            if matches!(
+                command,
+                "SortVcf"
+                    | "MergeVcfs"
+                    | "GatherVcfs"
+                    | "UpdateVcfSequenceDictionary"
+                    | "LiftoverVcf"
+            ) {
+                candidates.push(format!("{value}.idx"));
+                if agent_overwrite.is_some() && value.to_ascii_lowercase().ends_with(".gz") {
+                    candidates.push(format!("{value}.tbi"));
+                }
+            } else if value.to_ascii_lowercase().ends_with(".bam") {
+                candidates.push(crate::picard_bai_path(value));
+                if agent_overwrite.is_some() {
+                    candidates.push(format!("{value}.bai"));
+                }
             }
         }
         for output in candidates {

@@ -134,6 +134,35 @@ assert report["turbo"]["exit_code"] == report["picard"]["exit_code"] == 0
 assert report["outputs"][0]["records_compared"] == 3
 print("verify compared all three SortSam records with upstream Picard")
 PYTEST
+
+  cp fixtures/markduplicates/basic/input.bam "$work_dir/alignment.bam"
+  export TURBO_PICARD_FALLBACK_COMMAND="\"$runner\" run -p \"$prefix\" picard"
+  "$turbo_bin" verify --json MarkDuplicates I="$work_dir/alignment.bam" \
+    O="$work_dir/marked.bam" M="$work_dir/marked.metrics.txt" CREATE_INDEX=true \
+    VALIDATION_STRINGENCY=SILENT QUIET=true > "$work_dir/mark.json"
+  "$turbo_bin" verify --json BuildBamIndex I="$work_dir/alignment.bam" \
+    VALIDATION_STRINGENCY=SILENT QUIET=true > "$work_dir/index.json"
+  cmp fixtures/markduplicates/basic/input.bam "$work_dir/alignment.bam"
+  for absent in marked.bam marked.metrics.txt marked.bai alignment.bai alignment.bam.bai; do
+    test ! -e "$work_dir/$absent"
+  done
+  python3 - "$work_dir" <<'PYTEST'
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+for path, kinds in [
+    ("mark.json", ["alignment", "bai_queries", "picard_metrics"]),
+    ("index.json", ["bai_queries"]),
+]:
+    report = json.loads((root / path).read_text())
+    assert report["verdict"] == "pass"
+    assert report["turbo"]["exit_code"] == report["picard"]["exit_code"] == 0
+    assert sorted(row["kind"] for row in report["outputs"]) == kinds
+    assert all(row["matched"] and row["records_compared"] == 3 for row in report["outputs"])
+    print(f"verify compared {report['command']} against Picard using {', '.join(kinds)}")
+PYTEST
 fi
 
 echo "verify parity check passed"

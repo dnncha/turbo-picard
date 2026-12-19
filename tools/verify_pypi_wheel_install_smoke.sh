@@ -13,6 +13,22 @@ bin="${tempdir}/venv/bin"
 "${bin}/python" -m pip check
 "${bin}/turbo-picard" --version
 "${bin}/turbo-picard" doctor
+(
+  cd "${tempdir}"
+  "${bin}/turbo-picard" verify --demo --report-dir example --json > result.json
+  "${bin}/python" - <<'PY'
+import json
+from pathlib import Path
+from xml.etree import ElementTree
+
+report = json.loads(Path("result.json").read_text())
+assert report["verdict"] == "pass"
+assert [row["kind"] for row in report["outputs"]] == ["alignment", "picard_metrics"]
+assert report["outputs"][0]["records_compared"] == 3
+assert ElementTree.parse("example/junit.xml").getroot().get("tests") == "2"
+assert "2 of 2 checks passed" in Path("example/report.html").read_text()
+PY
+)
 "${bin}/turbo-picard" trial MarkDuplicates I=input.bam O=marked.bam M=metrics.txt
 "${bin}/picard" --version
 PATH="${bin}:${PATH}" bash tools/verify_install_smoke.sh

@@ -226,16 +226,15 @@ impl ReadOrdinality {
     }
 }
 
-// Structured key matching Java Comparable ordering inside TreeSet before toString().
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum CovariateKey {
     Str(String),
     Int(i32),
     GcPct(u8),
-    ReadDir(bool), // false = '+' < true = '-'
+    ReadDir(bool),
     PairOrient(PairOrientation),
     ReadOrd(ReadOrdinality),
-    LongShortHp(bool), // false = SHORT < true = LONG
+    LongShortHp(bool),
     Char(char),
     Tuple(Vec<CovariateKey>),
 }
@@ -493,27 +492,19 @@ enum AggregatorStore {
     Cycle(Vec<MetricCounters>),
     Mismatches(Vec<MetricCounters>, BTreeMap<i32, MetricCounters>),
     InsertLen(Vec<MetricCounters>, BTreeMap<i32, MetricCounters>),
-    // Fixed lookup tables for 5-letter ACGTN contexts: 5*5*5 = 125
     OneBaseContext(Vec<MetricCounters>, BTreeMap<String, MetricCounters>),
-    // Homopolymer length (0..32) * p_base (5) * c_base (5) = 800
     Homopolymer(Vec<MetricCounters>, BTreeMap<(i32, u8, u8), MetricCounters>),
-    // Binned homopolymer (2) * p_base (5) * c_base (5) = 50
     BinnedHomopolymer(
         Vec<MetricCounters>,
         BTreeMap<(bool, u8, u8), MetricCounters>,
     ),
-    // Interned read group ID -> MetricCounters, finalized to BTreeMap<String, MetricCounters>
     ReadGroup(Vec<MetricCounters>, BTreeMap<String, MetricCounters>),
-    // Ord (2) * Cycle (dense)
     OrdCycle(Vec<[MetricCounters; 2]>),
-    // Ord (2) * GC (101)
     OrdGc([Vec<MetricCounters>; 2]),
-    // Ord (2) * Homopolymer (32 * 25 = 800)
     OrdHomopolymer(
         Vec<MetricCounters>,
         BTreeMap<(ReadOrdinality, i32, u8, u8), MetricCounters>,
     ),
-    // Ord (2) * PreDinuc (25)
     OrdPreDinuc(
         Vec<MetricCounters>,
         BTreeMap<(ReadOrdinality, u8, u8), MetricCounters>,
@@ -1026,7 +1017,7 @@ impl AggregatorStore {
 
 #[derive(Clone, Debug)]
 struct ActiveRead {
-    qname: Vec<u8>, // populated only if overlapping metrics enabled on paired primary
+    qname: Vec<u8>,
     qname_hash: u64,
     pos0: i64,
     tid: i32,
@@ -1306,7 +1297,7 @@ pub(crate) fn run_collectsamerrormetrics(args: &[String]) -> Result<(), CommandE
 
     let prior_error = 10.0_f64.powf(-(f64::from(config.prior_q)) / 10.0);
     for (spec, store) in config.specs.iter().zip(stores) {
-        let out_path = format!("{}.{}{}", config.output, spec.suffix, config.file_extension);
+        let out_path = metric_path(&config.output, &spec.suffix, &config.file_extension);
         let content = format_metric_file(spec, store, prior_error);
         fs::write(&out_path, content).map_err(|error| error.to_string())?;
     }
@@ -1433,7 +1424,6 @@ fn run_parallel_indexed(
             let Some(ivs) = iv_map.get(&tid) else {
                 continue;
             };
-            // Split covered range per contig cleanly on adaptive chunk boundaries
             let mut start = 0_i64;
             while start < *len {
                 let end = (start + chunk_span).min(*len);
@@ -1795,7 +1785,6 @@ impl PileupState {
                 ReadOrdinality::First => (read_pos, mate_pos),
                 ReadOrdinality::Second => (mate_pos, read_pos),
             };
-            // Matches Picard ReadBaseStratification$PairOrientation.ofExplicit bytecode
             Some(match (first_pos, second_pos) {
                 (true, true) => PairOrientation::R1R2,
                 (false, false) => PairOrientation::F1F2,
@@ -1836,7 +1825,6 @@ impl PileupState {
             self.head_pos = pos0;
         }
 
-        // Enqueue raw CIGAR ops into ring/sparse buffer without heap allocation
         let mut rpos = pos0;
         let mut qpos = 0_i64;
         let mut max_enqueued_pos = pos0;
@@ -1845,7 +1833,6 @@ impl PileupState {
             let op_len = raw_op >> 4;
             let op_len_i64 = i64::from(op_len);
             match op_code {
-                // M (0), = (7), X (8)
                 0 | 7 | 8 => {
                     if op_len_i64 > 0
                         && rpos >= self.head_pos
@@ -1889,7 +1876,6 @@ impl PileupState {
                     rpos += op_len_i64;
                     qpos += op_len_i64;
                 }
-                // I (1)
                 1 => {
                     if rpos > pos0 {
                         let qo = u32::try_from(qpos).unwrap_or(0);
@@ -1908,7 +1894,6 @@ impl PileupState {
                     }
                     qpos += op_len_i64;
                 }
-                // D (2)
                 2 => {
                     if let Some(del_pos) =
                         first_interval_pos_for_deletion(rpos, op_len_i64, intervals)
@@ -1928,15 +1913,12 @@ impl PileupState {
                     }
                     rpos += op_len_i64;
                 }
-                // N (3)
                 3 => {
                     rpos += op_len_i64;
                 }
-                // S (4)
                 4 => {
                     qpos += op_len_i64;
                 }
-                // H (5), P (6)
                 _ => {}
             }
         }
@@ -2061,7 +2043,6 @@ fn evaluate_locus(
     let use_mate_map = config.has_overlapping && ops.len() > 12;
     let mut mate_map_built = false;
 
-    // Helper closure to find overlapping mate base among valid Match ops at this locus
     let mut find_mate_base = |r: &ActiveRead| -> Option<u8> {
         if !config.has_overlapping
             || !r.is_paired()
@@ -2130,8 +2111,6 @@ fn evaluate_locus(
         None
     };
 
-    // Order in Picard CollectSamErrorMetrics.addLocusBases:
-    // 1. All getRecordAndOffsets (Match, then Deletion if not previously seen - note SamLocusIterator puts Match and Deletion in recordAndOffsets, then InsertedInRecord second!)
     for &op in ops {
         match op {
             LocusOp::Match { read_slot, offset } => {
@@ -2799,6 +2778,22 @@ fn parse_error_metrics_directives(args: &PicardArgs) -> Vec<String> {
     result
 }
 
+pub(crate) fn metric_paths(
+    args: &PicardArgs,
+    output: &str,
+    extension: &str,
+) -> Result<Vec<String>, CommandError> {
+    let specs = compile_metric_specs(&parse_error_metrics_directives(args))?;
+    Ok(specs
+        .iter()
+        .map(|spec| metric_path(output, &spec.suffix, extension))
+        .collect())
+}
+
+fn metric_path(prefix: &str, suffix: &str, extension: &str) -> String {
+    format!("{prefix}.{suffix}{extension}")
+}
+
 fn compile_metric_specs(directives: &[String]) -> Result<Vec<MetricSpec>, CommandError> {
     let mut seen_suffixes = BTreeSet::new();
     let mut specs = Vec::with_capacity(directives.len());
@@ -2910,7 +2905,6 @@ fn load_intervals(
         let end1 = cols[2]
             .parse::<i64>()
             .map_err(|_| format!("invalid interval end: {}", cols[2]))?;
-        // Convert 1-based inclusive to 0-based inclusive
         let s0 = (start1 - 1).max(0);
         let e0 = (end1 - 1).max(s0);
         per_tid.entry(tid).or_default().push((s0, e0));
@@ -2972,13 +2966,9 @@ mod tests {
 
     #[test]
     fn phred_q_score_matches_picard_formula() {
-        // (0 + 0.001) / (0 + 1) = 0.001 -> Q = 30
         assert_eq!(phred_q_score(0, 0, 1e-3), 30);
-        // (0 + 0.001) / (64 + 1) -> Q = 48
         assert_eq!(phred_q_score(0, 64, 1e-3), 48);
-        // (3 + 0.001) / (64 + 1) -> Q = 13
         assert_eq!(phred_q_score(3, 64, 1e-3), 13);
-        // (2 + 0.001) / (77 + 1) -> Q = 16
         assert_eq!(phred_q_score(2, 77, 1e-3), 16);
     }
 

@@ -3055,8 +3055,6 @@ fn run_samtofastq(args: &[String]) -> Result<(), CommandError> {
     let input = required_scalar_for(&args, "INPUT", "SamToFastq")?;
     let output_per_rg = optional_bool(&args, "OUTPUT_PER_RG")?.unwrap_or(false);
     let compress_outputs_per_rg = optional_bool(&args, "COMPRESS_OUTPUTS_PER_RG")?.unwrap_or(false);
-    let rg_tag = optional_scalar(&args, "RG_TAG")?.unwrap_or_else(|| "PU".to_string());
-    let output_dir = optional_scalar(&args, "OUTPUT_DIR")?;
     let fastq = if output_per_rg {
         None
     } else {
@@ -3104,8 +3102,8 @@ fn run_samtofastq(args: &[String]) -> Result<(), CommandError> {
 
     let per_rg = if output_per_rg || compress_outputs_per_rg {
         Some(SamToFastqPerRgMode::new(
-            &rg_tag,
-            output_dir,
+            &args,
+            &input,
             compress_outputs_per_rg,
             interleave,
         )?)
@@ -15794,20 +15792,35 @@ struct SamToFastqPerRgMode {
     output_dir: Option<String>,
     compress: bool,
     interleave: bool,
+    protected: Vec<String>,
+    md5: bool,
 }
 
 impl SamToFastqPerRgMode {
     fn new(
-        rg_tag: &str,
-        output_dir: Option<String>,
+        args: &PicardArgs,
+        input: &str,
         compress: bool,
         interleave: bool,
     ) -> Result<Self, CommandError> {
+        let rg_tag = optional_scalar(args, "RG_TAG")?.unwrap_or_else(|| "PU".to_string());
+        let mut protected = vec![input.to_string()];
+        protected.extend(picard_reference(args)?);
+        if let Ok(path) = env::var("TURBO_PICARD_REFERENCE") {
+            protected.push(path);
+        }
+        let output_dir = optional_scalar(args, "OUTPUT_DIR")?;
+        if let Some(dir) = &output_dir {
+            fs::create_dir_all(dir)
+                .map_err(|error| format!("cannot prepare OUTPUT_DIR: {error}"))?;
+        }
         Ok(Self {
-            tag: SamToFastqReadGroupTag::parse(rg_tag)?,
+            tag: SamToFastqReadGroupTag::parse(&rg_tag)?,
             output_dir,
             compress,
             interleave,
+            protected,
+            md5: optional_bool(args, "CREATE_MD5_FILE")?.unwrap_or(false),
         })
     }
 }
@@ -15834,6 +15847,7 @@ struct SamToFastqPerRgOutputs {
     config: SamToFastqPerRgMode,
     compression_level: u32,
     read_groups: BTreeMap<String, SamToFastqReadGroupInfo>,
+    output_names: BTreeSet<String>,
     writers: BTreeMap<String, SamToFastqReadGroupWriters>,
     output_paths: Vec<String>,
 }
@@ -15844,6 +15858,7 @@ impl SamToFastqPerRgOutputs {
             config,
             compression_level,
             read_groups: BTreeMap::new(),
+            output_names: BTreeSet::new(),
             writers: BTreeMap::new(),
             output_paths: Vec::new(),
         }
@@ -15874,13 +15889,23 @@ impl SamToFastqPerRgOutputs {
                 platform_unit = Some(value.to_string());
             }
         }
-        if let Some(id) = id {
-            self.read_groups
-                .insert(id, SamToFastqReadGroupInfo { platform_unit });
-            Ok(())
-        } else {
-            Err("malformed SamToFastq @RG header".to_string())
+        let id = id.ok_or_else(|| "malformed SamToFastq @RG header".to_string())?;
+        if self.read_groups.contains_key(&id) {
+            return Err("duplicate SamToFastq read group ID".into());
         }
+        let stem = match self.config.tag {
+            SamToFastqReadGroupTag::PlatformUnit => platform_unit.as_deref(),
+            SamToFastqReadGroupTag::Id => Some(id.as_str()),
+        }
+        .map(samtofastq_make_file_name_safe);
+        if let Some(value) = &stem
+            && !self.output_names.insert(value.clone())
+        {
+            return Err("distinct read groups map to the same FASTQ filename. Use distinct RG_TAG values or RG_TAG=ID".into());
+        }
+        self.read_groups
+            .insert(id, SamToFastqReadGroupInfo { stem });
+        Ok(())
     }
 
     fn ensure_has_read_groups(&self) -> Result<(), String> {
@@ -16115,27 +16140,46 @@ impl SamToFastqPerRgOutputs {
         let info = self.read_groups.get(read_group_id).ok_or_else(|| {
             format!("SamToFastq read group {read_group_id} is not present in the header")
         })?;
-        let value = match self.config.tag {
-            SamToFastqReadGroupTag::PlatformUnit => info.platform_unit.as_deref(),
-            SamToFastqReadGroupTag::Id => Some(read_group_id),
-        }
-        .ok_or_else(|| {
+        let mut file_name = info.stem.clone().ok_or_else(|| {
             let tag = match self.config.tag {
                 SamToFastqReadGroupTag::PlatformUnit => "PU",
                 SamToFastqReadGroupTag::Id => "ID",
             };
             format!("The selected RG_TAG: {tag} is not present in the header.")
         })?;
-        let mut file_name = samtofastq_make_file_name_safe(value);
         file_name.push_str(suffix);
         file_name.push_str(".fastq");
         if self.config.compress {
             file_name.push_str(".gz");
         }
-        Ok(match self.config.output_dir.as_deref() {
+        let path = match self.config.output_dir.as_deref() {
             Some(dir) => Path::new(dir).join(file_name).display().to_string(),
             None => file_name,
-        })
+        };
+        let sidecar = self.config.md5.then(|| format!("{path}.md5"));
+        for candidate in std::iter::once(&path).chain(sidecar.iter()) {
+            if self
+                .config
+                .protected
+                .iter()
+                .any(|source| hts_io::same_path(Path::new(source), Path::new(candidate)))
+            {
+                return Err(format!(
+                    "refusing to run: output {candidate} is also an input"
+                ));
+            }
+            if Path::new(candidate).exists()
+                && (self
+                    .output_paths
+                    .iter()
+                    .any(|other| hts_io::same_path(Path::new(other), Path::new(candidate)))
+                    || (candidate != &path
+                        && hts_io::same_path(Path::new(&path), Path::new(candidate))))
+            {
+                return Err(format!("refusing to run: duplicate output {candidate}"));
+            }
+        }
+        Ok(path)
     }
 
     fn flush_all(&mut self) -> Result<(), String> {
@@ -16160,7 +16204,7 @@ impl SamToFastqPerRgOutputs {
 }
 
 struct SamToFastqReadGroupInfo {
-    platform_unit: Option<String>,
+    stem: Option<String>,
 }
 
 struct SamToFastqReadGroupWriters {
@@ -19263,10 +19307,10 @@ mod tests {
         let reference = dir.path().join("ref.fa");
         let chr1_seq =
             "ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGT"
-                .repeat(5); // 400 bp
+                .repeat(5);
         let chr2_seq =
             "TTTTCCCCAAAAGGGGTTTTCCCCAAAAGGGGTTTTCCCCAAAAGGGGTTTTCCCCAAAAGGGGTTTTCCCCAAAAGGGG"
-                .repeat(3); // 240 bp
+                .repeat(3);
         fs::write(
             &reference,
             format!(">chr1\n{chr1_seq}\n>chr2\n{chr2_seq}\n"),
