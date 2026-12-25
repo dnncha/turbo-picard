@@ -9,9 +9,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  build-linux:
+    name: Build Linux release binaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: turbo-picard-linux-release
+
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev make pkg-config
+
+      - name: Build turbo-picard and picard release binaries
+        run: cargo build --release --locked -p turbo-picard-cli --bin turbo-picard --bin picard
+
+      - name: Upload Linux release binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-release-bins
+          path: |
+            target/release/turbo-picard
+            target/release/picard
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
   rust:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -21,6 +54,10 @@ jobs:
       - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: turbo-picard-test-${{ matrix.os }}
 
       - uses: actions/setup-python@v6
         with:
@@ -41,7 +78,6 @@ jobs:
       - name: Test Python tooling
         run: |
           python3 -m pip install PyYAML==6.0.3 pytest
-          # Discover every test, including newly added regression modules.
           python3 -m unittest discover -s tools
           python3 -m compileall -q tools
           python3 tools/verify_public_adoption_report.py --help >/dev/null
@@ -95,10 +131,18 @@ jobs:
   docker:
     name: Docker image
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
       - name: Build reference container
-        run: docker build -t turbo-picard:ci .
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: turbo-picard:ci
+          cache-from: type=gha,scope=turbo-picard-docker-ci
+          cache-to: type=gha,mode=max,scope=turbo-picard-docker-ci
       - name: Smoke container entrypoint
         run: docker run --rm turbo-picard:ci MarkDuplicates --help
 
@@ -123,25 +167,26 @@ jobs:
 
   nf-core-process:
     name: nf-core process candidate
+    needs: [build-linux]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v5
-
-      - uses: dtolnay/rust-toolchain@stable
 
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
 
-      - name: Install native dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang libclang-dev make pkg-config
+      - name: Download Linux release binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-release-bins
+          path: target/release
 
-      - name: Build turbo-picard executable
-        run: cargo build --release --locked -p turbo-picard-cli --bin turbo-picard
+      - name: Mark binaries executable
+        run: chmod +x target/release/turbo-picard target/release/picard
 
       - name: Install pinned Nextflow and nf-test
         run: |
@@ -163,24 +208,25 @@ jobs:
 
   snakemake-starter:
     name: Snakemake starter
+    needs: [build-linux]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v5
-
-      - uses: dtolnay/rust-toolchain@stable
 
       - uses: actions/setup-python@v6
         with:
           python-version: "3.9"
 
-      - name: Install native dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang libclang-dev make pkg-config
+      - name: Download Linux release binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-release-bins
+          path: target/release
 
-      - name: Build turbo-picard executable
-        run: cargo build --release --locked -p turbo-picard-cli --bin turbo-picard
+      - name: Mark binaries executable
+        run: chmod +x target/release/turbo-picard target/release/picard
 
       - name: Install pinned Snakemake trial runtime
         run: python3 -m pip install "snakemake==7.32.4" "PuLP==2.7.0"
@@ -192,7 +238,9 @@ jobs:
 
   picard-parity:
     name: Picard parity (${{ matrix.picard }})
+    needs: [build-linux]
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -203,29 +251,48 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Download Linux release binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-release-bins
+          path: target/release
 
-      - name: Install native dependencies
+      - name: Prepare prebuilt binary cargo shim
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang libclang-dev make pkg-config
+          chmod +x target/release/turbo-picard target/release/picard
+          mkdir -p "$RUNNER_TEMP/fast-bin"
+          real_cargo="$(command -v cargo || echo /usr/bin/cargo)"
+          cat > "$RUNNER_TEMP/fast-bin/cargo" <<EOF
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ "\${1:-}" == "run" && "\${2:-}" == "-q" && "\${3:-}" == "-p" && "\${4:-}" == "turbo-picard-cli" && "\${5:-}" == "--bin" && "\${7:-}" == "--" ]]; then
+            bin="\$6"
+            shift 7
+            exec "$GITHUB_WORKSPACE/target/release/\$bin" "\$@"
+          fi
+          exec "$real_cargo" "\$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/fast-bin/cargo"
 
       - uses: mamba-org/setup-micromamba@v3
         with:
           environment-name: turbo-picard-ci
+          cache-environment: true
           create-args: >-
             -c conda-forge
             -c bioconda
             picard=${{ matrix.picard }}
             samtools
 
-      - name: Test workspace
-        run: cargo test --workspace
-
       - name: Verify Picard parity
         env:
           TURBO_PICARD_PARITY_EVIDENCE_DIR: ${{ runner.temp }}/parity-evidence
         run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/fast-bin:$PATH"
+          export TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci"
+          export TURBO_PICARD_REQUIRE_NATIVE=1
+
           ./tools/verify_basic_accelerationstatus_parity.sh
           ./tools/verify_basic_capabilities_parity.sh
           ./tools/verify_basic_doctor_parity.sh
@@ -233,57 +300,109 @@ jobs:
           ./tools/verify_basic_trial_parity.sh
           ./tools/verify_basic_mcp_parity.sh
           ./tools/verify_basic_verify_parity.sh
-          # Workload parity must fail if the native implementation rejects a case.
-          export TURBO_PICARD_REQUIRE_NATIVE=1
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_cram_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_markdup_cram_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_gatk_preprocessing_combo_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_gatk_mito_bam_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_gatk_mito_cram_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_gatk_preprocessing_combo_cram_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/validate_gatk_mito_cram_evidence.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_picard_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_sortsam_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_cleansam_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_mergesamfiles_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_buildbamindex_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_samtofastq_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_fastqtosam_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_addorreplacereadgroups_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_alignmentmetrics_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_collectbasedistributionbycycle_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_collectgcbiasmetrics_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_collecthsmetrics_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_collectrnaseqmetrics_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_collectsamerrormetrics_parity.sh
 
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_qualityyield_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_collectwgsmetrics_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_qualityscoredistribution_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_meanqualitybycycle_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_collectinsertsizemetrics_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_collectmultiplemetrics_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_fixmateinformation_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_intervallisttools_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_revertsam_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_setnmmdanduqtags_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_validatesamfile_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_liftovervcf_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_createdict_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_normalizefasta_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_bedtointervallist_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_viewsam_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_replacesamheader_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_updatevcfsequencedictionary_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_gathervcfs_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_sortvcf_parity.sh
-          TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci" ./tools/verify_basic_mergevcfs_parity.sh
+          max_jobs="$(nproc 2>/dev/null || echo 4)"
+          log_dir="$RUNNER_TEMP/parity-logs"
+          mkdir -p "$log_dir"
+          pids=()
+          names=()
+          status=0
+
+          wait_one() {
+            local next_pids=()
+            local next_names=()
+            local finished=0
+            while (( finished == 0 )); do
+              for idx in "${!pids[@]}"; do
+                if ! kill -0 "${pids[$idx]}" 2>/dev/null; then
+                  if ! wait "${pids[$idx]}"; then
+                    echo "::error::Parity script failed: ${names[$idx]}"
+                    cat "$log_dir/${names[$idx]}.log"
+                    status=1
+                  fi
+                  finished=1
+                else
+                  next_pids+=("${pids[$idx]}")
+                  next_names+=("${names[$idx]}")
+                fi
+              done
+              if (( finished == 0 )); then
+                sleep 0.2
+                next_pids=()
+                next_names=()
+              fi
+            done
+            pids=("${next_pids[@]}")
+            names=("${next_names[@]}")
+          }
+
+          run_async() {
+            local label="$1"
+            shift
+            while (( ${#pids[@]} >= max_jobs )); do
+              wait_one
+            done
+            ( "$@" ) >"$log_dir/${label}.log" 2>&1 &
+            pids+=("$!")
+            names+=("$label")
+          }
+
+          run_async basic_cram ./tools/verify_basic_cram_parity.sh
+          run_async markdup_cram ./tools/verify_markdup_cram_parity.sh
+          run_async gatk_combo_bam ./tools/verify_gatk_preprocessing_combo_parity.sh
+          run_async gatk_mito_bam ./tools/verify_gatk_mito_bam_parity.sh
+          run_async gatk_mito_cram bash -c './tools/verify_gatk_mito_cram_parity.sh && ./tools/validate_gatk_mito_cram_evidence.sh'
+          run_async gatk_combo_cram ./tools/verify_gatk_preprocessing_combo_cram_parity.sh
+          run_async basic_picard ./tools/verify_basic_picard_parity.sh
+          run_async basic_sortsam ./tools/verify_basic_sortsam_parity.sh
+          run_async basic_cleansam ./tools/verify_basic_cleansam_parity.sh
+          run_async basic_mergesamfiles ./tools/verify_basic_mergesamfiles_parity.sh
+          run_async basic_buildbamindex ./tools/verify_basic_buildbamindex_parity.sh
+          run_async basic_samtofastq ./tools/verify_basic_samtofastq_parity.sh
+          run_async basic_fastqtosam ./tools/verify_basic_fastqtosam_parity.sh
+          run_async basic_addorreplacereadgroups ./tools/verify_basic_addorreplacereadgroups_parity.sh
+          run_async basic_alignmentmetrics ./tools/verify_basic_alignmentmetrics_parity.sh
+          run_async basic_basedist ./tools/verify_basic_collectbasedistributionbycycle_parity.sh
+          run_async basic_gcbias ./tools/verify_basic_collectgcbiasmetrics_parity.sh
+          run_async basic_hsmetrics ./tools/verify_basic_collecthsmetrics_parity.sh
+          run_async basic_rnaseqmetrics ./tools/verify_basic_collectrnaseqmetrics_parity.sh
+          run_async basic_samerrormetrics ./tools/verify_basic_collectsamerrormetrics_parity.sh
+          run_async basic_qualityyield ./tools/verify_basic_qualityyield_parity.sh
+          run_async basic_wgsmetrics ./tools/verify_basic_collectwgsmetrics_parity.sh
+          run_async basic_qscoredist ./tools/verify_basic_qualityscoredistribution_parity.sh
+          run_async basic_meanqual ./tools/verify_basic_meanqualitybycycle_parity.sh
+          run_async basic_insertsize ./tools/verify_basic_collectinsertsizemetrics_parity.sh
+          run_async basic_multimetrics ./tools/verify_basic_collectmultiplemetrics_parity.sh
+          run_async basic_fixmate ./tools/verify_basic_fixmateinformation_parity.sh
+          run_async basic_intervallist ./tools/verify_basic_intervallisttools_parity.sh
+          run_async basic_revertsam ./tools/verify_basic_revertsam_parity.sh
+          run_async basic_setnmmd ./tools/verify_basic_setnmmdanduqtags_parity.sh
+          run_async basic_validatesam ./tools/verify_basic_validatesamfile_parity.sh
+          run_async basic_liftovervcf ./tools/verify_basic_liftovervcf_parity.sh
+          run_async basic_createdict ./tools/verify_basic_createdict_parity.sh
+          run_async basic_normalizefasta ./tools/verify_basic_normalizefasta_parity.sh
+          run_async basic_bedtointerval ./tools/verify_basic_bedtointervallist_parity.sh
+          run_async basic_viewsam ./tools/verify_basic_viewsam_parity.sh
+          run_async basic_replacesamheader ./tools/verify_basic_replacesamheader_parity.sh
+          run_async basic_updatevcfdict ./tools/verify_basic_updatevcfsequencedictionary_parity.sh
+          run_async basic_gathervcfs ./tools/verify_basic_gathervcfs_parity.sh
+          run_async basic_sortvcf ./tools/verify_basic_sortvcf_parity.sh
+          run_async basic_mergevcfs ./tools/verify_basic_mergevcfs_parity.sh
+
+          for idx in "${!pids[@]}"; do
+            if ! wait "${pids[$idx]}"; then
+              echo "::error::Parity script failed: ${names[$idx]}"
+              cat "$log_dir/${names[$idx]}.log"
+              status=1
+            fi
+          done
+          exit "$status"
 
       - name: Verify adversarial scientific boundaries
         run: |
-          cargo build --workspace --locked
           export PATH="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci/bin:$PATH"
           python3 tools/verify_adversarial_parity.py \
+            --turbo-picard target/release/turbo-picard \
             --picard-command "micromamba run -p ${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci picard" \
             --expected-picard-version "${{ matrix.picard }}" \
             --output-dir "${RUNNER_TEMP}/adversarial-parity"
@@ -299,24 +418,25 @@ jobs:
 
   multiqc:
     name: MultiQC compatibility
+    needs: [build-linux]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v5
-
-      - uses: dtolnay/rust-toolchain@stable
 
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
 
-      - name: Install native dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang libclang-dev make pkg-config
+      - name: Download Linux release binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-release-bins
+          path: target/release
 
-      - name: Build turbo-picard executable
-        run: cargo build --release --locked -p turbo-picard-cli --bin turbo-picard
+      - name: Mark binaries executable
+        run: chmod +x target/release/turbo-picard target/release/picard
 
       - name: Install pinned MultiQC runtime
         run: python3 -m pip install "multiqc==1.35"
