@@ -25,6 +25,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: turbo-picard-wheel-linux-x86_64
+
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
@@ -42,6 +46,7 @@ jobs:
         with:
           name: wheels-linux-x86_64
           path: dist
+          compression-level: 0
 
   linux-aarch64:
     name: Build Linux ARM64 wheels
@@ -49,6 +54,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: turbo-picard-wheel-linux-aarch64
 
       - name: Build wheel
         uses: PyO3/maturin-action@v1
@@ -70,6 +79,7 @@ jobs:
         with:
           name: wheels-linux-aarch64
           path: dist
+          compression-level: 0
 
   macos:
     name: Build macOS wheels
@@ -77,6 +87,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: turbo-picard-wheel-macos-aarch64
 
       - name: Build wheel
         uses: PyO3/maturin-action@v1
@@ -92,6 +106,7 @@ jobs:
         with:
           name: wheels-macos-aarch64
           path: dist
+          compression-level: 0
 
   macos-x86_64:
     name: Build macOS Intel wheels
@@ -99,6 +114,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: turbo-picard-wheel-macos-x86_64
 
       - name: Build wheel
         uses: PyO3/maturin-action@v1
@@ -114,6 +133,7 @@ jobs:
         with:
           name: wheels-macos-x86_64
           path: dist
+          compression-level: 0
 
   sdist:
     name: Build source distribution
@@ -133,6 +153,7 @@ jobs:
         with:
           name: sdist
           path: dist
+          compression-level: 0
 
   validate:
     name: Validate distributions
