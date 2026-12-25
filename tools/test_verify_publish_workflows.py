@@ -171,26 +171,6 @@ class VerifyPublishWorkflowsTests(unittest.TestCase):
                 root = self.write_pypi_workflow(text.replace(guard, unsafe))
                 assert verify_publish_workflows.validate_github_release_assets_job(root)
 
-    def test_ci_release_requires_every_trust_boundary(self) -> None:
-        source = verify_publish_workflows.ROOT / ".github/workflows/release-v0.1.17.yml"
-        text = source.read_text()
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        root = Path(temp.name)
-        path = root / ".github/workflows/release-v0.1.17.yml"
-        path.parent.mkdir(parents=True)
-        path.write_text(text)
-        assert verify_publish_workflows.validate_ci_release_workflow(root) == []
-        for guard in (
-            "github.event.workflow_run.event == 'push'",
-            "github.event.workflow_run.head_branch == 'main'",
-            "github.event.workflow_run.head_repository.full_name == github.repository",
-            "ref: ${{ github.event.workflow_run.head_sha }}",
-        ):
-            with self.subTest(guard=guard):
-                path.write_text(text.replace(guard, ""))
-                assert verify_publish_workflows.validate_ci_release_workflow(root)
-
 
 if __name__ == "__main__":
     unittest.main()

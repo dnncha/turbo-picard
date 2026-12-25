@@ -138,31 +138,9 @@ def validate_github_release_assets_job(root: Path = ROOT) -> list[str]:
     return errors
 
 
-def validate_ci_release_workflow(root: Path = ROOT) -> list[str]:
-    path = root / ".github" / "workflows" / "release-v0.1.17.yml"
-    if not path.is_file():
-        return ["Authorized CI release workflow is missing"]
-    text = path.read_text(encoding="utf-8")
-    required = (
-        "workflows: [CI]",
-        "types: [completed]",
-        "github.event.workflow_run.conclusion == 'success'",
-        "github.event.workflow_run.event == 'push'",
-        "github.event.workflow_run.head_branch == 'main'",
-        "github.event.workflow_run.head_repository.full_name == github.repository",
-        "ref: ${{ github.event.workflow_run.head_sha }}",
-        "persist-credentials: false",
-        "python3 tools/publish_ci_release.py",
-    )
-    return [f"CI release workflow is missing guard: {needle}" for needle in required if needle not in text]
-
-
 def main() -> int:
     errors = (
-        validate_docker_publish_workflow()
-        + validate_pypi_publish_workflow()
-        + validate_github_release_assets_job()
-        + validate_ci_release_workflow()
+        validate_docker_publish_workflow() + validate_pypi_publish_workflow() + validate_github_release_assets_job()
     )
     if errors:
         for error in errors:

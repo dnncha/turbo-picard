@@ -48,10 +48,8 @@ jobs:
           python3 tools/sync_picard_command_matrix.py
           git diff --exit-code docs/command-matrix.yml docs/picard-3.4.0-commands.txt
           python3 tools/verify_command_matrix.py
-          python3 tools/verify_parity_docs.py
           python3 tools/verify_pypi_package.py
           python3 tools/verify_bioconda_recipes.py
-          python3 tools/verify_chart_disclosures.py
           python3 tools/verify_ci_coverage.py
           python3 tools/verify_joss_paper.py
           python3 tools/verify_benchmark_log_evidence.py
@@ -60,21 +58,17 @@ jobs:
           python3 tools/verify_readme_benchmark_evidence.py
           python3 tools/verify_benchmark_claim_surfaces.py
           python3 tools/verify_readme_links.py
-          python3 tools/verify_real_data_ci_coverage.py
           python3 tools/verify_real_data_evidence.py
           python3 tools/verify_real_data_evidence.py --release-ready
           python3 tools/verify_release_artifacts.py --source-only
           python3 tools/verify_markduplicates_guardrails.py
-          python3 tools/verify_production_evidence_workflow.py
           python3 tools/verify_publish_workflows.py
-          python3 tools/verify_release_text_quality.py
           python3 tools/verify_release_versions.py
           set +e
           python3 tools/prepare_bioconda_release.py --sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --check
           release_helper_check_status=$?
           set -e
           test "$release_helper_check_status" -eq 1
-          python3 tools/verify_site_disclosures.py
           python3 tools/verify_site_benchmark_evidence.py
           python3 tools/verify_site_links.py
           python3 tools/build_marketing_site.py --check

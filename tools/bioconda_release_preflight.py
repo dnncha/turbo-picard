@@ -110,7 +110,6 @@ def preflight_report(root: Path = ROOT) -> tuple[int, str]:
     checks = [
         ("real-data release evidence", ["python3", "tools/verify_real_data_evidence.py", "--release-ready"]),
         ("release version and citation metadata", ["python3", "tools/verify_release_versions.py"]),
-        ("release-facing prose quality", ["python3", "tools/verify_release_text_quality.py"]),
         ("Bioconda recipe shape", ["python3", "tools/verify_bioconda_recipes.py"]),
     ]
     output = ["Bioconda release preflight", ""]

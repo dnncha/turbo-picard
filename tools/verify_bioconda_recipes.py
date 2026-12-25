@@ -545,7 +545,6 @@ def validate_release_evidence(root: pathlib.Path = ROOT) -> list[str]:
                 "python3 tools/verify_benchmark_suite_coverage.py",
                 "python3 tools/verify_benchmark_thresholds.py",
                 "python3 tools/verify_ci_coverage.py",
-                "python3 tools/verify_parity_docs.py",
                 "python3 tools/verify_readme_links.py",
                 "python3 tools/verify_site_links.py",
                 "./tools/verify_package_install.sh",

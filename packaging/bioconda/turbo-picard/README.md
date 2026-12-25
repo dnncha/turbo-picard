@@ -45,7 +45,6 @@ python3 tools/update_real_data_manifest.py \
 python3 tools/verify_benchmark_suite_coverage.py
 python3 tools/verify_benchmark_thresholds.py
 python3 tools/verify_ci_coverage.py
-python3 tools/verify_parity_docs.py
 python3 tools/verify_readme_links.py
 python3 tools/verify_site_links.py
 python3 tools/verify_workflow_starters.py
