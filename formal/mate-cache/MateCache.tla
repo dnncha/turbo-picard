@@ -1,55 +1,35 @@
----------------------------- MODULE MateCache ----------------------------
-\* Model of ExternalMateCache at
-\* crates/turbo-picard-markdup/src/external_mates.rs, commit 8b5dae0:
-\*   push ............................. line 67
-\*   flush ............................ line 104
-\*   push_pair (complementary flags) .. line 136
-\*   finish_spilled (exact join) ...... line 155
-\*   filter_bits / was_spilled / mark . lines 35 / 49 / 58
-\*
-\* Property: every completed pair is the canonical first/second occurrence
-\* pairing for that template key, under every eviction and false-positive
-\* schedule. A different pairing silently mis-marks duplicates.
-\*
-\* Abstraction: `may` is the filter's answer. It may report a key spilled
-\* without it being spilled (a false positive). It may never report false
-\* for a spilled key. mark_spilled sets the same three deterministic bits
-\* that was_spilled checks, and the bit-array length never changes after the
-\* first insert, so the real filter has no false negatives. The model lets
-\* `may` over-approximate `spilled` freely.
-\*
-\* Out of scope: first/second flag complementarity (push_pair rejects bad
-\* input), the fragment stage, and downstream duplicate decisions.
+---- MODULE MateCache ----
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Keys, MaxPending, MaxBytes, MaxRecords
 
-VARIABLES next, input, pending, pendingBytes, spilled, may, spillSeq, completed, finished
-
-vars == <<next, input, pending, pendingBytes, spilled, may, spillSeq, completed, finished>>
-
 None == 0
 
-TypeOK ==
-  /\ next \in 0..MaxRecords
-  /\ input \in [1..next -> [key: Keys, size: {1, 2, 4}]]
-  /\ pending \in [Keys -> 0..MaxRecords]
-  /\ pendingBytes \in 0..(MaxRecords * 4)
-  /\ spilled \in SUBSET Keys
-  /\ may \in SUBSET Keys
-  /\ spillSeq \in Seq(0..MaxRecords)
-  /\ completed \subseteq SUBSET (1..MaxRecords)
-  /\ \A p \in completed: Cardinality(p) = 2
-  /\ finished \in BOOLEAN
+VARIABLES
+  next,
+  input,
+  pending,
+  pendingBytes,
+  spilled,
+  may,
+  spillSeq,
+  completed,
+  unpaired,
+  finished
+
+vars == <<next, input, pending, pendingBytes, spilled, may, spillSeq, completed, unpaired, finished>>
 
 PendingKeys == {k \in Keys : pending[k] # None}
 PendingCount == Cardinality(PendingKeys)
 
-\* Ordinals in input order for one key, and for the spilled set of one key.
+RECURSIVE SumBytes(_)
+SumBytes(ks) ==
+  IF ks = {} THEN 0
+  ELSE LET k == CHOOSE x \in ks : TRUE
+       IN input[pending[k]].size + SumBytes(ks \ {k})
+
 OrdsOf(k) == SelectSeq([i \in 1..next |-> i], LAMBDA o: input[o].key = k)
 SeqSet(seq) == {seq[i] : i \in 1..Len(seq)}
-SpilledOrdsOf(k) ==
-  SelectSeq([i \in 1..next |-> i], LAMBDA o: o \in SeqSet(spillSeq) /\ input[o].key = k)
 
 RECURSIVE PairUp(_, _)
 PairUp(ords, i) ==
@@ -57,15 +37,37 @@ PairUp(ords, i) ==
   THEN {{ords[i], ords[i + 1]}} \union PairUp(ords, i + 2)
   ELSE {}
 
+UnpairedOf(ords) ==
+  IF Len(ords) % 2 = 1 THEN {ords[Len(ords)]} ELSE {}
+
 CanonicalPairs == UNION {PairUp(OrdsOf(k), 1) : k \in Keys}
+CanonicalUnpaired == UNION {UnpairedOf(OrdsOf(k)) : k \in Keys}
+
 ExactPairsOf(seq) ==
   UNION {PairUp(SelectSeq([i \in 1..next |-> i],
                           LAMBDA o: o \in SeqSet(seq) /\ input[o].key = k), 1)
          : k \in Keys}
 
+ExactUnpairedOf(seq) ==
+  UNION {UnpairedOf(SelectSeq([i \in 1..next |-> i],
+                              LAMBDA o: o \in SeqSet(seq) /\ input[o].key = k))
+         : k \in Keys}
+
+TypeOK ==
+  /\ next \in 0..MaxRecords
+  /\ Len(input) = next
+  /\ \A i \in 1..next : input[i].key \in Keys /\ input[i].size \in {1, 2, 4}
+  /\ pending \in [Keys -> 0..MaxRecords]
+  /\ pendingBytes \in Nat
+  /\ pendingBytes = SumBytes(PendingKeys)
+  /\ spilled \subseteq Keys
+  /\ may \subseteq Keys
+  /\ finished \in BOOLEAN
+
 SpilledMay == spilled \subseteq may
 PairsCanonical == completed \subseteq CanonicalPairs
 FinishedComplete == finished => completed = CanonicalPairs
+FinishedUnpairedComplete == finished => unpaired = CanonicalUnpaired
 
 Init ==
   /\ next = 0
@@ -76,12 +78,13 @@ Init ==
   /\ may = {}
   /\ spillSeq = <<>>
   /\ completed = {}
+  /\ unpaired = {}
   /\ finished = FALSE
 
-\* Common frame for one arriving record.
 Arrive(k, s, o) ==
   /\ next' = o
   /\ input' = Append(input, [key |-> k, size |-> s])
+  /\ unpaired' = unpaired
   /\ finished' = finished
 
 Input(k, s) ==
@@ -90,8 +93,7 @@ Input(k, s) ==
   /\ k \in Keys
   /\ s \in {1, 2, 4}
   /\ LET o == next + 1 IN
-     \/ \* external_mates.rs: was_spilled -> spill pending, then the record
-        /\ k \in may
+     \/ /\ k \in may
         /\ spilled' = spilled \union {k}
         /\ may' = may
         /\ spillSeq' =
@@ -102,8 +104,7 @@ Input(k, s) ==
              pendingBytes - (IF pending[k] # None THEN input[pending[k]].size ELSE 0)
         /\ completed' = completed
         /\ Arrive(k, s, o)
-     \/ \* external_mates.rs: cached occurrence pairs with the incoming one
-        /\ k \notin may
+     \/ /\ k \notin may
         /\ pending[k] # None
         /\ completed' = completed \union {{pending[k], o}}
         /\ pending' = [pending EXCEPT ![k] = None]
@@ -112,8 +113,7 @@ Input(k, s) ==
         /\ spilled' = spilled
         /\ may' = may
         /\ Arrive(k, s, o)
-     \/ \* external_mates.rs: oversized record is marked and spilled
-        /\ k \notin may
+     \/ /\ k \notin may
         /\ pending[k] = None
         /\ s > MaxBytes
         /\ spilled' = spilled \union {k}
@@ -123,24 +123,40 @@ Input(k, s) ==
         /\ pendingBytes' = pendingBytes
         /\ completed' = completed
         /\ Arrive(k, s, o)
-     \/ \* external_mates.rs: capacity flush, then insert the record
-        /\ k \notin may
+     \/ /\ k \notin may
         /\ pending[k] = None
         /\ s <= MaxBytes
         /\ PendingCount = MaxPending \/ pendingBytes + s > MaxBytes
-        /\ LET flushSeq == SelectSeq([i \in 1..next |-> i],
-                                     LAMBDA x: \E kk \in PendingKeys: pending[kk] = x)
-               newSpill == spillSeq \o flushSeq
+        /\ \E distant \in SUBSET PendingKeys :
+           \E fpAfter \in BOOLEAN :
+           LET kept == PendingKeys \ distant
+               keptBytes == SumBytes(kept)
+               evicted == Cardinality(distant)
+               fallbackFlush == (4 * evicted < PendingCount) \/ (4 * keptBytes >= 3 * MaxBytes)
+               evictSet == IF fallbackFlush THEN PendingKeys ELSE distant
+               evictSeq == SelectSeq([i \in 1..next |-> i],
+                                     LAMBDA x: \E kk \in evictSet: pending[kk] = x)
+               remPending == [x \in Keys |-> IF x \in evictSet THEN None ELSE pending[x]]
+               remBytes == IF fallbackFlush THEN 0 ELSE keptBytes
+               afterSpill == spillSeq \o evictSeq
            IN
-           /\ spilled' = spilled \union PendingKeys
-           /\ may' = may \union PendingKeys
-           /\ spillSeq' = newSpill
-           /\ pending' = [x \in Keys |-> IF x = k THEN o ELSE None]
-           /\ pendingBytes' = s
-           /\ completed' = completed
-           /\ Arrive(k, s, o)
-     \/ \* external_mates.rs: cache the record
-        /\ k \notin may
+           IF fpAfter THEN
+             /\ spilled' = spilled \union evictSet \union {k}
+             /\ may' = may \union evictSet \union {k}
+             /\ spillSeq' = Append(afterSpill, o)
+             /\ pending' = remPending
+             /\ pendingBytes' = remBytes
+             /\ completed' = completed
+             /\ Arrive(k, s, o)
+           ELSE
+             /\ spilled' = spilled \union evictSet
+             /\ may' = may \union evictSet
+             /\ spillSeq' = afterSpill
+             /\ pending' = [remPending EXCEPT ![k] = o]
+             /\ pendingBytes' = remBytes + s
+             /\ completed' = completed
+             /\ Arrive(k, s, o)
+     \/ /\ k \notin may
         /\ pending[k] = None
         /\ s <= MaxBytes
         /\ ~(PendingCount = MaxPending \/ pendingBytes + s > MaxBytes)
@@ -152,15 +168,13 @@ Input(k, s) ==
         /\ completed' = completed
         /\ Arrive(k, s, o)
 
-\* A bloom-filter false positive: an unspilled key may report spilled.
 FalsePositive(k) ==
   /\ ~finished
   /\ k \in Keys
   /\ k \notin may
   /\ may' = may \union {k}
-  /\ UNCHANGED <<next, input, pending, pendingBytes, spilled, spillSeq, completed, finished>>
+  /\ UNCHANGED <<next, input, pending, pendingBytes, spilled, spillSeq, completed, unpaired, finished>>
 
-\* End of input: flush the cache, then pair spilled occurrences exactly.
 Finish ==
   /\ ~finished
   /\ LET flushSeq == SelectSeq([i \in 1..next |-> i],
@@ -173,13 +187,19 @@ Finish ==
      /\ pending' = [k \in Keys |-> None]
      /\ pendingBytes' = 0
      /\ completed' = completed \union ExactPairsOf(newSpill)
+     /\ unpaired' = ExactUnpairedOf(newSpill)
      /\ finished' = TRUE
      /\ UNCHANGED <<next, input>>
+
+DoneStutter ==
+  /\ finished
+  /\ UNCHANGED vars
 
 Next ==
   \/ \E k \in Keys, s \in {1, 2, 4}: Input(k, s)
   \/ \E k \in Keys: FalsePositive(k)
   \/ Finish
+  \/ DoneStutter
 
 Spec == Init /\ [][Next]_vars
 =============================================================================
