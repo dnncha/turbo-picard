@@ -291,7 +291,6 @@ jobs:
           set -euo pipefail
           export PATH="$RUNNER_TEMP/fast-bin:$PATH"
           export TURBO_PICARD_CONDA_PREFIX="${MAMBA_ROOT_PREFIX}/envs/turbo-picard-ci"
-          export TURBO_PICARD_REQUIRE_NATIVE=1
 
           ./tools/verify_basic_accelerationstatus_parity.sh
           ./tools/verify_basic_capabilities_parity.sh
@@ -300,6 +299,8 @@ jobs:
           ./tools/verify_basic_trial_parity.sh
           ./tools/verify_basic_mcp_parity.sh
           ./tools/verify_basic_verify_parity.sh
+
+          export TURBO_PICARD_REQUIRE_NATIVE=1
 
           max_jobs="$(nproc 2>/dev/null || echo 4)"
           log_dir="$RUNNER_TEMP/parity-logs"
