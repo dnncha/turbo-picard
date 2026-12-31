@@ -13,7 +13,7 @@ rust-version = "1.89"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/dnncha/turbo-picard"
-homepage = "https://github.com/dnncha/turbo-picard"
+homepage = "https://turbo-picard.readthedocs.io/"
 
 [workspace.dependencies]
 assert_cmd = "2.2.2"
