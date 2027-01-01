@@ -628,23 +628,14 @@ impl LevelDistributor {
                 UnitAccumulator::new(Some(owned_key.clone()), None, None, self.has_ribo)
             }
             AccumulationLevel::Library => UnitAccumulator::new(
-                Some(
-                    rg.and_then(|info| info.sample.clone())
-                        .unwrap_or_else(|| owned_key.clone()),
-                ),
+                Some(owned_key.clone()),
                 Some(owned_key.clone()),
                 None,
                 self.has_ribo,
             ),
             AccumulationLevel::ReadGroup => UnitAccumulator::new(
-                Some(
-                    rg.and_then(|info| info.sample.clone())
-                        .unwrap_or_else(|| owned_key.clone()),
-                ),
-                Some(
-                    rg.and_then(|info| info.library.clone())
-                        .unwrap_or_else(|| owned_key.clone()),
-                ),
+                Some(owned_key.clone()),
+                Some(owned_key.clone()),
                 Some(owned_key.clone()),
                 self.has_ribo,
             ),
