@@ -1135,10 +1135,7 @@ impl HsMetricsCollector {
         output.push_str(
             "coverage_or_base_quality\thigh_quality_coverage_count\tunfiltered_baseq_count\n",
         );
-        let histogram_len = high_quality_histogram
-            .len()
-            .max(self.uncapped_baseq_histogram.len())
-            .max(127);
+        let histogram_len = high_quality_histogram.len().max(127);
         for coverage_or_quality in 0..histogram_len {
             let _ = writeln!(
                 output,
@@ -1148,10 +1145,11 @@ impl HsMetricsCollector {
                     .get(coverage_or_quality)
                     .copied()
                     .unwrap_or(0),
-                self.uncapped_baseq_histogram
-                    .get(coverage_or_quality)
-                    .copied()
-                    .unwrap_or(0),
+                if coverage_or_quality < 127 {
+                    self.uncapped_baseq_histogram[coverage_or_quality]
+                } else {
+                    0
+                },
             );
         }
         output
