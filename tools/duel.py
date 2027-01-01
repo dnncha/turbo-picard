@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import importlib
 import json
 import os
 import platform
@@ -848,6 +849,46 @@ def resolve_dupkeys(outputs: dict[str, str], samtools: str) -> tuple[Path, int] 
     return None
 
 
+def run_parity_compare(
+    repo: Path,
+    mode: str,
+    label: str,
+    picard_path: Path,
+    turbo_path: Path,
+) -> tuple[bool, str]:
+    tools_dir = Path(__file__).resolve().parent
+    if repo.resolve() == tools_dir.parent and mode in ("metrics", "wgs-metrics"):
+        if str(tools_dir) not in sys.path:
+            sys.path.insert(0, str(tools_dir))
+        parity_compare = importlib.import_module("parity_compare")
+
+        try:
+            if mode == "wgs-metrics":
+                parity_compare.compare_wgs_metrics(picard_path, turbo_path, label)
+            else:
+                parity_compare.compare_metrics(picard_path, turbo_path, label)
+            return True, ""
+        except SystemExit as exc:
+            return False, str(exc.code or "")
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(repo / "tools/parity_compare.py"),
+            mode,
+            "--label",
+            label,
+            "--picard",
+            str(picard_path),
+            "--turbo",
+            str(turbo_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return done.returncode == 0, (done.stdout + done.stderr).strip()
+
+
 def accuracy_markdup(
     task: str,
     dataset: str,
@@ -885,24 +926,15 @@ def accuracy_markdup(
         if ref_metrics_path is None or not target_metrics_raw or not Path(target_metrics_raw).exists():
             continue
         if target.tool == TURBO:
-            done = subprocess.run(
-                [
-                    sys.executable,
-                    str(repo / "tools/parity_compare.py"),
-                    "metrics",
-                    "--label",
-                    f"{dataset} {target.variant}",
-                    "--picard",
-                    str(ref_metrics_path),
-                    "--turbo",
-                    target_metrics_raw,
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
+            ok, msg = run_parity_compare(
+                repo,
+                "metrics",
+                f"{dataset} {target.variant}",
+                ref_metrics_path,
+                Path(target_metrics_raw),
             )
-            verdict = "exact" if done.returncode == 0 else "differs"
-            detail: dict[str, Any] = {"mode": "metrics", "comparator": (done.stdout + done.stderr)[-1500:]}
+            verdict = "exact" if ok else "differs"
+            detail: dict[str, Any] = {"mode": "metrics", "comparator": msg[-1500:]}
         else:
             deviations = numeric_deviation(
                 picard_metrics,
@@ -940,24 +972,15 @@ def accuracy_wgs(
             turbo_wgs = target.outputs.get("wgs")
             if not turbo_wgs or not Path(turbo_wgs).exists():
                 continue
-            done = subprocess.run(
-                [
-                    sys.executable,
-                    str(repo / "tools/parity_compare.py"),
-                    "wgs-metrics",
-                    "--label",
-                    f"{dataset} {target.variant}",
-                    "--picard",
-                    str(picard_path),
-                    "--turbo",
-                    turbo_wgs,
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
+            ok, msg = run_parity_compare(
+                repo,
+                "wgs-metrics",
+                f"{dataset} {target.variant}",
+                picard_path,
+                Path(turbo_wgs),
             )
-            verdict = "exact" if done.returncode == 0 else "differs"
-            detail: dict[str, Any] = {"comparator": (done.stdout + done.stderr)[-1500:]}
+            verdict = "exact" if ok else "differs"
+            detail: dict[str, Any] = {"comparator": msg[-1500:]}
         else:
             prefix = target.outputs.get("wgs-prefix")
             if not prefix:
@@ -1338,24 +1361,15 @@ def accuracy_multi(
                     mismatches[suffix] = f"missing {turbo_file.name}"
                     continue
                 files_compared += 1
-                done = subprocess.run(
-                    [
-                        sys.executable,
-                        str(repo / "tools/parity_compare.py"),
-                        mode,
-                        "--label",
-                        f"{dataset} {target.variant} {suffix}",
-                        "--picard",
-                        str(picard_file),
-                        "--turbo",
-                        str(turbo_file),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
+                ok, msg = run_parity_compare(
+                    repo,
+                    mode,
+                    f"{dataset} {target.variant} {suffix}",
+                    picard_file,
+                    turbo_file,
                 )
-                if done.returncode != 0:
-                    mismatches[suffix] = (done.stdout + done.stderr).strip()[-500:]
+                if not ok:
+                    mismatches[suffix] = msg[-500:]
             verdict = "exact" if files_compared > 0 and not mismatches else "differs"
             detail: dict[str, Any] = {"files_compared": files_compared, "mismatches": mismatches}
             rows.append(make_accuracy_row(task, dataset, target, verdict, detail))

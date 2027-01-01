@@ -9,7 +9,7 @@ method. Ordering = priority when goals conflict.
 ### G1 — Zero-Drift Picard Parity Across Every Accelerated Command
 
 - **Metric:** Fraction of accelerated commands in `docs/command-matrix.yml` backed by a fail-closed parity script, paired with Python tool suite pass rate and Z3 formal proof status.
-- **Baseline:** `42/42` accelerated commands (`13 native`, `29 partial-native`, `86 fallback-only`) verified by `tools/verify_command_matrix.py` PASS; `555/555` non-skipped `tools/` pytest checks passing (`3 skipped`, `138 subtests`, `10.15 s`); Z3 `8/8` UNSAT theorems and `8/8` SAT mutants in `131.4 ms` (measured 2027-01-01).
+- **Baseline:** `42/42` accelerated commands (`13 native`, `29 partial-native`, `86 fallback-only`) verified by `tools/verify_command_matrix.py` PASS; `564/564` non-skipped `tools/` pytest checks passing (`3 skipped`, `138 subtests`, `12.24 s`); Z3 `8/8` UNSAT theorems (including strengthened `T2_CompactPairKeyCanonicalSymmetry`) and `8/8` SAT mutants in `121.1 ms` (measured 2027-01-01).
 - **Target:** `100%` of accelerated commands backed by fail-closed parity scripts, `0` `tools/` pytest failures, and `8/8` Z3 theorems + `8/8` mutants passing on every release (`v0.1.26+`).
 - **Guardrail:** `0` numeric slack added to `same_printed_value` in `tools/parity_compare.py` and `0` parity scripts omitted from `tools/parity_gate.sh`.
 - **Method:** `python3 tools/verify_command_matrix.py && python3 formal/verify_markdup_z3.py && uv run --no-project --with PyYAML --with pytest python -m pytest -q tools`
@@ -25,7 +25,7 @@ method. Ordering = priority when goals conflict.
 ### G3 — Reproducible Evidence, Docs, and Marketing Site Integrity
 
 - **Metric:** Pass count across the 8 repository evidence/link/site/card verifiers plus live ReadTheDocs HTTP status and TTFB.
-- **Baseline:** `8/8` verifiers PASS (`verify_command_matrix`, `verify_ci_coverage`, `verify_benchmark_log_evidence`, `verify_benchmark_suite_coverage`, `verify_readme_links`, `verify_site_links`, `render_competitor_card --check`, `build_marketing_site --check` across `10` pages); live `turbo-picard.readthedocs.io/en/latest/` HTTP `200` (`165 ms` TTFB `/`, `244 ms` `/commands/`, `218 ms` `/evidence/`) (measured 2027-01-01).
+- **Baseline:** `8/8` verifiers PASS (`verify_command_matrix`, `verify_ci_coverage`, `verify_benchmark_log_evidence`, `verify_benchmark_suite_coverage`, `verify_readme_links`, `verify_site_links`, `render_competitor_card --check`, `build_marketing_site --check` across `10` pages); live `turbo-picard.readthedocs.io/en/latest/` HTTP `200` (`384 ms` TTFB `/`, `351 ms` `/commands/`, `327 ms` `/evidence/`) (measured 2027-01-01).
 - **Target:** `8/8` verifiers PASS on every push and `3/3` core ReadTheDocs routes HTTP `200` with TTFB `< 500 ms` (standard).
 - **Guardrail:** `0` hand-edited competitor-card assets (`tools/render_competitor_card.py --check` exit `0`) and `0` broken README or site links.
 - **Method:** `python3 tools/verify_readme_links.py && python3 tools/verify_site_links.py && python3 tools/verify_benchmark_log_evidence.py && python3 tools/verify_benchmark_suite_coverage.py && python3 tools/render_competitor_card.py --check && uv run --no-project --with PyYAML python tools/build_marketing_site.py --check && curl -sS -o /dev/null -w "%{http_code} %{time_starttransfer}\n" https://turbo-picard.readthedocs.io/en/latest/`
@@ -33,8 +33,8 @@ method. Ordering = priority when goals conflict.
 ### G4 — Fast Inner-Loop Feedback and Escape Containment
 
 - **Metric:** Inner-loop verification runtime and open ranked holes in `NET.md`.
-- **Baseline:** Inner-loop `pytest -q tools/test_duel.py tools/test_parity_compare.py` passes (`42 passed, 1 skipped, 20 subtests`) in `0.31 s`; full `tools/` pytest (`555 passed`) in `10.15 s`; `14` logged escapes and `3` open ranked holes in `NET.md` (measured 2027-01-01).
-- **Target:** Inner-loop Python verification `< 1 s`, full `tools/` pytest `< 15 s`, and `<= 1` open ranked hole in `NET.md` by `2027-02-01` (close `riker multi` field mapping and 30x Picard reference wiring in `tools/duel.py`).
+- **Baseline:** Inner-loop `pytest -q tools/test_duel.py tools/test_parity_compare.py` passes (`51 passed, 1 skipped, 20 subtests`) in `0.30 s`; full `tools/` pytest (`564 passed`) in `12.24 s`; `14` logged escapes and `1` open ranked hole in `NET.md` (`riker multi` field mapping and `--picard-ref` 30x Picard reference wiring closed in `b64321b7`; only cold-cache `drop_caches` timing remains) (measured 2027-01-01).
+- **Target:** Keep inner-loop Python verification `< 1 s`, full `tools/` pytest `< 15 s`, and `<= 1` open ranked hole in `NET.md` (standard; 2027-02-01 target met on 2027-01-01).
 - **Guardrail:** `0` unproved escape entries in `NET.md` and `tools/verify_ci_coverage.py` exit `0` so every new verifier runs in CI.
 - **Method:** `uv run --no-project --with PyYAML --with pytest python -m pytest -q tools/test_duel.py tools/test_parity_compare.py && uv run --no-project --with PyYAML python tools/verify_ci_coverage.py`
 
@@ -59,7 +59,7 @@ method. Ordering = priority when goals conflict.
 ### Verification, Isolation & Agent Contract (`verify`, `mcp`, `packaging/`) → serves G1, G3
 
 - **Metric:** Pass rate on CLI isolation, redaction, and sdist completeness checks.
-- **Baseline:** `555/555` non-skipped `tools/` tests PASS and `tools/verify_ci_coverage.py` PASS, covering `verify --demo`, `agent_contract` sidecar collision checks, `public_formats_never_render_untrusted_strings`, and sdist member scans (measured 2027-01-01).
+- **Baseline:** `564/564` non-skipped `tools/` tests PASS and `tools/verify_ci_coverage.py` PASS, covering `verify --demo`, `agent_contract` sidecar collision checks, `public_formats_never_render_untrusted_strings`, and sdist member scans (measured 2027-01-01).
 - **Target:** `100%` pass across all isolation, redaction, and release-archive member tests on every release tag (`v0.1.26+`).
 - **Guardrail:** `0` writes into input directories during `verify`/`trial` and `0` workspace paths or record values rendered in `report.html`, `summary.md`, or `junit.xml`.
 - **Method:** `uv run --no-project --with PyYAML --with pytest python -m pytest -q tools && cargo test -p turbo-picard-cli --locked`
