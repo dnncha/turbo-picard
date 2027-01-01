@@ -253,7 +253,7 @@ fn open_markdup_writer(
     let format = hts_io::writer_format_for_output(output)?;
     let compression_level = config
         .compression_level
-        .or_else(|| (format == bam::Format::Bam).then_some(5));
+        .or_else(|| (format == bam::Format::Bam).then_some(2));
     Ok(hts_io::open_writer(
         output,
         header,
@@ -403,7 +403,7 @@ fn run_hts_container(
 }
 
 const EXTERNAL_MARKDUP_MAX_RECORDS_IN_RAM: usize = 4_000_000;
-const EXTERNAL_MARKDUP_MAX_BYTES_IN_RAM: usize = 256 * 1024 * 1024;
+const EXTERNAL_MARKDUP_MAX_BYTES_IN_RAM: usize = 512 * 1024 * 1024;
 const DEFAULT_MAX_OPTICAL_DUPLICATE_SET_SIZE: usize = 300_000;
 
 struct ExternalDuplicateProcessingConfig<'a> {
@@ -412,18 +412,166 @@ struct ExternalDuplicateProcessingConfig<'a> {
     track_duplicate_set_histogram: bool,
 }
 
-fn external_plan_record(
+enum AuxTagBytes<'a> {
+    Slice(&'a [u8]),
+    Byte([u8; 1]),
+}
+
+impl AuxTagBytes<'_> {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Slice(bytes) => bytes,
+            Self::Byte(byte) => byte.as_slice(),
+        }
+    }
+}
+
+fn aux_string_or_char<'a>(value: &Aux<'a>) -> Option<AuxTagBytes<'a>> {
+    match *value {
+        Aux::String(text) => Some(AuxTagBytes::Slice(text.as_bytes())),
+        Aux::Char(byte) => Some(AuxTagBytes::Byte([byte])),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Pass1BarcodeTags<'a> {
+    primary: Option<&'a [u8]>,
+    read_one: Option<&'a [u8]>,
+    read_two: Option<&'a [u8]>,
+}
+
+impl<'a> Pass1BarcodeTags<'a> {
+    fn from_config(config: &'a MarkDuplicatesConfig) -> Self {
+        Self {
+            primary: config.barcode_tag.as_deref().map(str::as_bytes),
+            read_one: config.read_one_barcode_tag.as_deref().map(str::as_bytes),
+            read_two: config.read_two_barcode_tag.as_deref().map(str::as_bytes),
+        }
+    }
+
+    const fn any_enabled(self) -> bool {
+        self.primary.is_some() || self.read_one.is_some() || self.read_two.is_some()
+    }
+}
+
+struct Pass1Aux<'a> {
+    read_group: Option<AuxTagBytes<'a>>,
+    program_group: Option<AuxTagBytes<'a>>,
+    saw_dt: bool,
+    barcode_primary: Option<AuxTagBytes<'a>>,
+    barcode_read_one: Option<AuxTagBytes<'a>>,
+    barcode_read_two: Option<AuxTagBytes<'a>>,
+}
+
+impl Pass1Aux<'_> {
+    fn barcode_values(&self) -> ExternalBarcodeValues {
+        ExternalBarcodeValues {
+            primary: self
+                .barcode_primary
+                .as_ref()
+                .map(|value| value.as_slice().to_vec()),
+            read_one: self
+                .barcode_read_one
+                .as_ref()
+                .map(|value| value.as_slice().to_vec()),
+            read_two: self
+                .barcode_read_two
+                .as_ref()
+                .map(|value| value.as_slice().to_vec()),
+        }
+    }
+}
+
+fn scan_pass1_aux<'a>(
+    record: &'a bam::Record,
+    track_pg: bool,
+    check_dt: bool,
+    barcodes: Option<Pass1BarcodeTags<'_>>,
+) -> Pass1Aux<'a> {
+    let mut scanned = Pass1Aux {
+        read_group: None,
+        program_group: None,
+        saw_dt: false,
+        barcode_primary: None,
+        barcode_read_one: None,
+        barcode_read_two: None,
+    };
+    let (primary_tag, read_one_tag, read_two_tag) = barcodes.map_or((None, None, None), |tags| {
+        let flags = record.flags();
+        let paired = flags & PAIRED_FLAG != 0;
+        let first_in_pair = flags & FIRST_IN_PAIR_FLAG != 0;
+        (
+            tags.primary,
+            (!paired || first_in_pair)
+                .then_some(tags.read_one)
+                .flatten(),
+            (paired && !first_in_pair)
+                .then_some(tags.read_two)
+                .flatten(),
+        )
+    });
+    let want_barcodes = primary_tag.is_some() || read_one_tag.is_some() || read_two_tag.is_some();
+
+    let mut saw_rg = false;
+    let mut saw_pg = !track_pg;
+    let mut saw_primary = primary_tag.is_none();
+    let mut saw_read_one = read_one_tag.is_none();
+    let mut saw_read_two = read_two_tag.is_none();
+    for entry in record.aux_iter() {
+        let Ok((tag, value)) = entry else {
+            continue;
+        };
+        if !saw_rg && tag == b"RG" {
+            saw_rg = true;
+            scanned.read_group = aux_string_or_char(&value);
+        }
+        if !saw_pg && tag == b"PG" {
+            saw_pg = true;
+            scanned.program_group = aux_string_or_char(&value);
+        }
+        if check_dt && !scanned.saw_dt && tag == b"DT" {
+            scanned.saw_dt = true;
+        }
+        if want_barcodes {
+            if !saw_primary && primary_tag == Some(tag) {
+                saw_primary = true;
+                scanned.barcode_primary = aux_string_or_char(&value);
+            }
+            if !saw_read_one && read_one_tag == Some(tag) {
+                saw_read_one = true;
+                scanned.barcode_read_one = aux_string_or_char(&value);
+            }
+            if !saw_read_two && read_two_tag == Some(tag) {
+                saw_read_two = true;
+                scanned.barcode_read_two = aux_string_or_char(&value);
+            }
+        }
+        if saw_rg
+            && saw_pg
+            && (!check_dt || scanned.saw_dt)
+            && saw_primary
+            && saw_read_one
+            && saw_read_two
+        {
+            break;
+        }
+    }
+    scanned
+}
+
+fn external_plan_record_with_aux(
     ordinal: u64,
     record: &bam::Record,
     library_id: LibraryId,
-    config: &MarkDuplicatesConfig,
+    read_group: Option<&[u8]>,
+    barcode: ExternalBarcodeValues,
 ) -> ExternalPlanRecord {
-    let read_group = record_read_group(record);
-    let template_key = bounded_plan::template_key(read_group.as_deref(), record.qname());
+    let template_key = bounded_plan::template_key(read_group, record.qname());
     ExternalPlanRecord {
         ordinal,
         library_id,
-        read_group,
+        read_group: read_group.map(<[u8]>::to_vec),
         template_key,
         flags: record.flags(),
         reference_id: record.tid(),
@@ -434,8 +582,25 @@ fn external_plan_record(
         unclipped_position: unclipped_record_position(record),
         quality_score: quality_score(record),
         qname: record.qname().to_vec(),
-        barcode: external_barcode_values(record, config),
+        barcode,
     }
+}
+
+#[cfg(test)]
+fn external_plan_record(
+    ordinal: u64,
+    record: &bam::Record,
+    library_id: LibraryId,
+    config: &MarkDuplicatesConfig,
+) -> ExternalPlanRecord {
+    let read_group = record_read_group(record);
+    external_plan_record_with_aux(
+        ordinal,
+        record,
+        library_id,
+        read_group.as_deref(),
+        external_barcode_values(record, config),
+    )
 }
 
 #[cfg(test)]
@@ -480,7 +645,7 @@ fn external_sorter_with_options(
         .filter(|value| *value > 0)
         .unwrap_or(EXTERNAL_MARKDUP_MAX_RECORDS_IN_RAM);
     sort_config.max_bytes_in_ram = max_bytes;
-    sort_config.merge_fan_in = 64;
+    sort_config.merge_fan_in = 256;
     sort_config.threads = bgzf_threads_for(HtsThreadRole::Reader).unwrap_or(1);
     sort_config.prefix = prefix.to_string();
     sort_config.compress_runs = true;
@@ -759,9 +924,8 @@ fn run_external_query_grouped_plan(
         read_name_parser: &read_name_parser,
         track_duplicate_set_histogram: tracks_duplicate_set_histogram(config),
     };
-    let barcodes_enabled = config.barcode_tag.is_some()
-        || config.read_one_barcode_tag.is_some()
-        || config.read_two_barcode_tag.is_some();
+    let barcode_tags = Pass1BarcodeTags::from_config(config);
+    let barcodes_enabled = barcode_tags.any_enabled();
 
     let first_input = &config.inputs[0];
     let mut reader = open_markdup_reader(config, first_input)?;
@@ -809,6 +973,7 @@ fn run_external_query_grouped_plan(
     let mut program_groups_seen = ProgramGroupsSeen::default();
     let track_program_groups = config.add_pg_tag_to_reads && config.program_record_id.is_some();
     let mut saw_dt = false;
+    let mut saw_existing_duplicate = false;
     let mut current_qname = Vec::<u8>::new();
     let mut has_template = false;
     let mut template_rg_ordinals = Vec::<(u32, u64)>::new();
@@ -820,15 +985,25 @@ fn run_external_query_grouped_plan(
 
     while let Some(result) = reader.read(&mut record) {
         result?;
-        if track_program_groups {
-            program_groups_seen.observe(&record);
-        }
-        if config.clear_dt && !saw_dt && record.aux(b"DT").is_ok() {
-            saw_dt = true;
-        }
-        let flag = record.flags() & !DUPLICATE_FLAG;
-        if record.flags() != flag {
+        let raw_flags = record.flags();
+        let flag = raw_flags & !DUPLICATE_FLAG;
+        if raw_flags != flag {
+            saw_existing_duplicate = true;
             record.set_flags(flag);
+        }
+        let is_primary_mapped = flag & (UNMAPPED_FLAG | SECONDARY_OR_SUPPLEMENTARY_FLAGS) == 0;
+        let aux = scan_pass1_aux(
+            &record,
+            track_program_groups,
+            config.clear_dt && !saw_dt,
+            (barcodes_enabled && is_primary_mapped).then_some(barcode_tags),
+        );
+        if track_program_groups {
+            program_groups_seen
+                .observe_value(aux.program_group.as_ref().map(AuxTagBytes::as_slice));
+        }
+        if aux.saw_dt {
+            saw_dt = true;
         }
         let ordinal = record_count;
         record_count = record_count
@@ -851,8 +1026,9 @@ fn run_external_query_grouped_plan(
             template_rg_ordinals.clear();
         }
 
+        let read_group = aux.read_group.as_ref().map(AuxTagBytes::as_slice);
         let (rg_id, library_id) =
-            record_rg_and_library(&record, &input_library_lookup, &mut rg_registry);
+            rg_and_library_from_bytes(read_group, &input_library_lookup, &mut rg_registry);
         let template_first_ordinal = if let Some(&(_, first_ordinal)) =
             template_rg_ordinals.iter().find(|&&(id, _)| id == rg_id)
         {
@@ -894,11 +1070,7 @@ fn run_external_query_grouped_plan(
                 mate_reference_id: record.mtid(),
                 unclipped_position: unclipped_record_position(&record),
                 quality_score: quality_score(&record),
-                barcode: if barcodes_enabled {
-                    external_barcode_values(&record, config)
-                } else {
-                    ExternalBarcodeValues::empty()
-                },
+                barcode: aux.barcode_values(),
             };
             let mate_index = pending_mates.iter().position(|mate| {
                 mate.rg_id == rg_id
@@ -927,7 +1099,13 @@ fn run_external_query_grouped_plan(
             library_registry
                 .summary_mut(library_id)
                 .unpaired_reads_examined += 1;
-            let plan = external_plan_record(template_first_ordinal, &record, library_id, config);
+            let plan = external_plan_record_with_aux(
+                template_first_ordinal,
+                &record,
+                library_id,
+                read_group,
+                aux.barcode_values(),
+            );
             fragment_stage.push_required(&plan)?;
         }
     }
@@ -973,6 +1151,18 @@ fn run_external_query_grouped_plan(
             &processing_config,
             None,
         )?;
+    }
+
+    if !rewrite_header_to_unknown_query
+        && can_copy_input_without_rewrite(config)
+        && !saw_existing_duplicate
+        && summary.unpaired_duplicate_records == 0
+        && summary.duplicate_pair_records == 0
+    {
+        drop(decision_store);
+        hts_io::copy_alignment(&config.input, &config.output, config.create_md5_file)?;
+        finish_markdup_output_with_md5(config, &library_registry, false)?;
+        return Ok(summary);
     }
 
     let program_groups = chain_program_groups(&mut header, &program_groups_seen, config);
@@ -1057,9 +1247,8 @@ fn try_run_external_plan(
         read_name_parser: &read_name_parser,
         track_duplicate_set_histogram: tracks_duplicate_set_histogram(config),
     };
-    let barcodes_enabled = config.barcode_tag.is_some()
-        || config.read_one_barcode_tag.is_some()
-        || config.read_two_barcode_tag.is_some();
+    let barcode_tags = Pass1BarcodeTags::from_config(config);
+    let barcodes_enabled = barcode_tags.any_enabled();
 
     let mut library_registry = LibraryRegistry::new();
     let first_library_lookup = library_lookup(reader.header(), &mut library_registry)?;
@@ -1117,6 +1306,7 @@ fn try_run_external_plan(
     let mut program_groups_seen = ProgramGroupsSeen::default();
     let track_program_groups = config.add_pg_tag_to_reads && config.program_record_id.is_some();
     let mut saw_dt = false;
+    let mut saw_existing_duplicate = false;
     let mut last_output_order = None::<((i32, i64), Vec<u8>, u16)>;
     let mut last_coordinate = None::<(i32, i64)>;
 
@@ -1126,14 +1316,10 @@ fn try_run_external_plan(
         let mut record = bam::Record::new();
         while let Some(result) = reader.read(&mut record) {
             result?;
-            if track_program_groups {
-                program_groups_seen.observe(&record);
-            }
-            if config.clear_dt && !saw_dt && record.aux(b"DT").is_ok() {
-                saw_dt = true;
-            }
-            let flag = record.flags() & !DUPLICATE_FLAG;
-            if record.flags() != flag {
+            let raw_flags = record.flags();
+            let flag = raw_flags & !DUPLICATE_FLAG;
+            if raw_flags != flag {
+                saw_existing_duplicate = true;
                 record.set_flags(flag);
             }
             if config.inputs.len() == 1 {
@@ -1157,8 +1343,25 @@ fn try_run_external_plan(
                 last_output_order = Some(output_order);
             }
 
+            let is_primary_mapped = flag & (UNMAPPED_FLAG | SECONDARY_OR_SUPPLEMENTARY_FLAGS) == 0;
+            let need_barcodes =
+                barcodes_enabled && is_primary_mapped && !duplicate_candidate_is_pair(flag);
+            let aux = scan_pass1_aux(
+                &record,
+                track_program_groups,
+                config.clear_dt && !saw_dt,
+                need_barcodes.then_some(barcode_tags),
+            );
+            if track_program_groups {
+                program_groups_seen
+                    .observe_value(aux.program_group.as_ref().map(AuxTagBytes::as_slice));
+            }
+            if aux.saw_dt {
+                saw_dt = true;
+            }
+            let read_group = aux.read_group.as_ref().map(AuxTagBytes::as_slice);
             let (rg_id, library_id) =
-                record_rg_and_library(&record, &input_library_lookup, &mut rg_registry);
+                rg_and_library_from_bytes(read_group, &input_library_lookup, &mut rg_registry);
             let ordinal = record_count;
             record_count = record_count
                 .checked_add(1)
@@ -1205,7 +1408,13 @@ fn try_run_external_plan(
                 library_registry
                     .summary_mut(library_id)
                     .unpaired_reads_examined += 1;
-                let plan = external_plan_record(ordinal, &record, library_id, config);
+                let plan = external_plan_record_with_aux(
+                    ordinal,
+                    &record,
+                    library_id,
+                    read_group,
+                    aux.barcode_values(),
+                );
                 fragment_stage.push_required(&plan)?;
             }
         }
@@ -1250,6 +1459,17 @@ fn try_run_external_plan(
             &processing_config,
             None,
         )?;
+    }
+
+    if can_copy_input_without_rewrite(config)
+        && !saw_existing_duplicate
+        && summary.unpaired_duplicate_records == 0
+        && summary.duplicate_pair_records == 0
+    {
+        drop(decision_store);
+        hts_io::copy_alignment(&config.input, &config.output, config.create_md5_file)?;
+        finish_markdup_output_with_md5(config, &library_registry, false)?;
+        return Ok(Some(summary));
     }
 
     let program_groups = chain_program_groups(&mut header, &program_groups_seen, config);
@@ -2878,13 +3098,21 @@ fn finish_markdup_output(
     config: &MarkDuplicatesConfig,
     library_registry: &LibraryRegistry,
 ) -> Result<(), MarkDuplicatesError> {
+    finish_markdup_output_with_md5(config, library_registry, true)
+}
+
+fn finish_markdup_output_with_md5(
+    config: &MarkDuplicatesConfig,
+    library_registry: &LibraryRegistry,
+    write_md5: bool,
+) -> Result<(), MarkDuplicatesError> {
     let mut library_summaries = library_registry.summary_refs();
     library_summaries.sort_by(|left, right| left.library.cmp(&right.library));
     fs::write(
         &config.metrics_file,
         metrics_text_for_libraries(library_summaries),
     )?;
-    if config.create_md5_file {
+    if write_md5 && config.create_md5_file {
         write_md5_sidecar(&config.output)?;
     }
     if config.create_index {
@@ -3144,15 +3372,15 @@ fn temp_hts_output_path(output: &str) -> String {
     format!("{}.tmp.{}.{}", output, std::process::id(), extension)
 }
 
-#[cfg(test)]
 fn can_copy_input_without_rewrite(config: &MarkDuplicatesConfig) -> bool {
     config.inputs.len() == 1
         && !config.add_pg_tag_to_reads
         && !config.clear_dt
+        && config.comments.is_empty()
         && config.compression_level.is_none()
         && hts_io::path_format(&config.input) == hts_io::path_format(&config.output)
         && hts_io::path_format(&config.input) == Some(bam::Format::Bam)
-        && Path::new(&config.input) != Path::new(&config.output)
+        && !hts_io::same_path(Path::new(&config.input), Path::new(&config.output))
 }
 
 #[cfg(test)]
@@ -4991,40 +5219,24 @@ fn record_rg_id(record: &bam::Record, rg_registry: &ReadGroupRegistry) -> u32 {
     }
 }
 
-fn record_rg_and_library(
-    record: &bam::Record,
+fn rg_and_library_from_bytes(
+    read_group: Option<&[u8]>,
     lookup: &LibraryLookup,
     rg_registry: &mut ReadGroupRegistry,
 ) -> (u32, LibraryId) {
-    match record.aux(b"RG") {
-        Ok(Aux::String(read_group)) => {
-            let bytes = read_group.as_bytes();
-            let library_id = if lookup.by_read_group.is_empty() {
-                lookup.unknown_id
-            } else {
-                lookup
-                    .by_read_group
-                    .get(bytes)
-                    .copied()
-                    .unwrap_or(lookup.unknown_id)
-            };
-            (rg_registry.intern(bytes), library_id)
-        }
-        Ok(Aux::Char(read_group)) => {
-            let bytes = [read_group];
-            let library_id = if lookup.by_read_group.is_empty() {
-                lookup.unknown_id
-            } else {
-                lookup
-                    .by_read_group
-                    .get(bytes.as_slice())
-                    .copied()
-                    .unwrap_or(lookup.unknown_id)
-            };
-            (rg_registry.intern(&bytes), library_id)
-        }
-        _ => (0, lookup.unknown_id),
-    }
+    let Some(bytes) = read_group else {
+        return (0, lookup.unknown_id);
+    };
+    let library_id = if lookup.by_read_group.is_empty() {
+        lookup.unknown_id
+    } else {
+        lookup
+            .by_read_group
+            .get(bytes)
+            .copied()
+            .unwrap_or(lookup.unknown_id)
+    };
+    (rg_registry.intern(bytes), library_id)
 }
 
 fn record_read_group(record: &bam::Record) -> Option<Vec<u8>> {
@@ -5985,6 +6197,65 @@ mod tests {
 
         let key = validate_sam_fields(&fields, 0, 23);
         assert_malformed_sam_err(key, 23, "CIGAR");
+    }
+
+    #[test]
+    fn scan_pass1_aux_extracts_rg_pg_dt_and_barcodes_in_one_pass() {
+        let mut config = sam_markdup_config();
+        config.barcode_tag = Some("RX".to_string());
+        config.read_one_barcode_tag = Some("BX".to_string());
+        config.read_two_barcode_tag = Some("QX".to_string());
+        let tags = Pass1BarcodeTags::from_config(&config);
+
+        let mut record = record_with_name_and_qualities(b"read-1", &[30, 30], 0x41);
+        record.push_aux(b"RG", Aux::String("rg1")).unwrap();
+        record.push_aux(b"PG", Aux::Char(b'P')).unwrap();
+        record.push_aux(b"DT", Aux::String("LB")).unwrap();
+        record.push_aux(b"RX", Aux::String("ACGT")).unwrap();
+        record.push_aux(b"BX", Aux::String("TTTT")).unwrap();
+        record.push_aux(b"QX", Aux::String("GGGG")).unwrap();
+
+        let scanned = scan_pass1_aux(&record, true, true, Some(tags));
+        assert_eq!(
+            scanned.read_group.as_ref().map(AuxTagBytes::as_slice),
+            Some(b"rg1".as_slice())
+        );
+        assert_eq!(
+            scanned.program_group.as_ref().map(AuxTagBytes::as_slice),
+            Some(b"P".as_slice())
+        );
+        assert!(scanned.saw_dt);
+        assert_eq!(
+            scanned.barcode_values(),
+            ExternalBarcodeValues {
+                primary: Some(b"ACGT".to_vec()),
+                read_one: Some(b"TTTT".to_vec()),
+                read_two: None,
+            }
+        );
+
+        let mut second = record_with_name_and_qualities(b"read-2", &[30, 30], 0x81);
+        second.push_aux(b"RG", Aux::Char(b'R')).unwrap();
+        second.push_aux(b"BX", Aux::String("TTTT")).unwrap();
+        second.push_aux(b"QX", Aux::String("GGGG")).unwrap();
+        let scanned_second = scan_pass1_aux(&second, false, false, Some(tags));
+        assert_eq!(
+            scanned_second
+                .read_group
+                .as_ref()
+                .map(AuxTagBytes::as_slice),
+            Some(b"R".as_slice())
+        );
+        assert!(scanned_second.program_group.is_none());
+        assert!(!scanned_second.saw_dt);
+        assert_eq!(
+            scanned_second.barcode_values(),
+            ExternalBarcodeValues {
+                primary: None,
+                read_one: None,
+                read_two: Some(b"GGGG".to_vec()),
+            }
+        );
     }
 
     #[test]

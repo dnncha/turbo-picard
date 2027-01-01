@@ -3853,7 +3853,7 @@ fn collect_alignment_with_chart(args: &[String], chart: Option<&str>) -> Result<
             .filter(|_| preloaded_ref.is_none())
             .map(|path| Arc::new(SharedContigReferenceCache::new(path, target_names.len())));
 
-        if let Some(((mut metrics, _), _)) = bam_parallel::collect_indexed_parallel_with_hooks(
+        if let Some(((mut metrics, _, _), _)) = bam_parallel::collect_indexed_parallel_with_hooks(
             &input,
             reference.as_deref(),
             workers,
@@ -3870,9 +3870,10 @@ fn collect_alignment_with_chart(args: &[String], chart: Option<&str>) -> Result<
                             shared_ref.as_ref().map(Arc::clone),
                         )
                     }),
+                    AlignmentMismatchInfo::default(),
                 ))
             },
-            |(_, local_cache), job| {
+            |(_, local_cache, _), job| {
                 if matches!(job, bam_parallel::FetchJob::Unmapped)
                     && let Some(cache) = local_cache.as_mut()
                 {
@@ -3880,25 +3881,33 @@ fn collect_alignment_with_chart(args: &[String], chart: Option<&str>) -> Result<
                 }
                 Ok(())
             },
-            |(local_metrics, local_cache), record, in_bounds| {
+            |(local_metrics, local_cache, mismatch_info), record, in_bounds| {
                 if !in_bounds {
                     return Ok(());
                 }
-                let read_group = if accumulation == AlignmentAccumulation::AllReads {
-                    None
-                } else {
-                    insert_size_read_group_ref_for_bam_record(record, &read_groups)
-                };
-                let mismatch_info = alignment_reference_mismatch_bases(
+                let record_aux = CmmRecordAux::scan(record);
+                let read_group =
+                    if accumulation == AlignmentAccumulation::AllReads || read_groups.is_empty() {
+                        None
+                    } else {
+                        record_aux.rg.and_then(|rg| read_groups.get(rg))
+                    };
+                let has_mismatch = alignment_reference_mismatch_bases_into(
                     record,
                     &target_names,
                     local_cache.as_mut(),
+                    mismatch_info,
                 )?;
-                local_metrics.observe(record, read_group, mismatch_info.as_ref());
+                local_metrics.observe_with_aux(
+                    record,
+                    read_group,
+                    has_mismatch.then_some(&*mismatch_info),
+                    Some(&record_aux),
+                );
                 Ok(())
             },
             |_, _| Ok(()),
-            |(acc_metrics, _), (part_metrics, _)| acc_metrics.merge_from(part_metrics),
+            |(acc_metrics, _, _), (part_metrics, _, _)| acc_metrics.merge_from(part_metrics),
         )? {
             metrics.finalize();
             return Ok(Chart::Length.write_metrics(&output, &metrics.to_picard_text(), chart)?);
@@ -3926,18 +3935,30 @@ fn collect_alignment_with_chart(args: &[String], chart: Option<&str>) -> Result<
         .as_deref()
         .map(|path| ContigReferenceCache::new_with_preloaded(path, preloaded_ref));
     let mut metrics = AlignmentSummaryCollection::new(accumulation);
+    let mut mismatch_info = AlignmentMismatchInfo::default();
     let mut record = bam::Record::new();
     let mut observed = 0_u32;
     while let Some(result) = reader.read(&mut record) {
         result.map_err(|error| error.to_string())?;
-        let read_group = if accumulation == AlignmentAccumulation::AllReads {
-            None
-        } else {
-            insert_size_read_group_ref_for_bam_record(&record, &read_groups)
-        };
-        let mismatch_info =
-            alignment_reference_mismatch_bases(&record, &target_names, reference_cache.as_mut())?;
-        metrics.observe(&record, read_group, mismatch_info.as_ref());
+        let record_aux = CmmRecordAux::scan(&record);
+        let read_group =
+            if accumulation == AlignmentAccumulation::AllReads || read_groups.is_empty() {
+                None
+            } else {
+                record_aux.rg.and_then(|rg| read_groups.get(rg))
+            };
+        let has_mismatch = alignment_reference_mismatch_bases_into(
+            &record,
+            &target_names,
+            reference_cache.as_mut(),
+            &mut mismatch_info,
+        )?;
+        metrics.observe_with_aux(
+            &record,
+            read_group,
+            has_mismatch.then_some(&mismatch_info),
+            Some(&record_aux),
+        );
         observed = observed.saturating_add(1);
         if stop_after > 0 && observed >= stop_after {
             break;
@@ -4463,8 +4484,54 @@ fn run_collectmultiplemetrics_single_pass(
     )
 }
 
+#[derive(Default, Clone, Copy)]
+struct CmmRecordAux<'a> {
+    rg: Option<&'a str>,
+    oq: Option<&'a str>,
+    is_noise: bool,
+    has_sa: bool,
+}
+
+impl<'a> CmmRecordAux<'a> {
+    fn scan(record: &'a bam::Record) -> Self {
+        let mut aux = Self::default();
+        let mut saw_rg = false;
+        let mut saw_oq = false;
+        let mut saw_xn = false;
+        for entry in record.aux_iter() {
+            let Ok((tag, value)) = entry else {
+                continue;
+            };
+            match tag {
+                b"RG" if !saw_rg => {
+                    saw_rg = true;
+                    if let Aux::String(value) = value {
+                        aux.rg = Some(value);
+                    }
+                }
+                b"OQ" if !saw_oq => {
+                    saw_oq = true;
+                    if let Aux::String(value) = value {
+                        aux.oq = Some(value);
+                    }
+                }
+                b"XN" if !saw_xn => {
+                    saw_xn = true;
+                    aux.is_noise = aux_i32(value) == Some(1);
+                }
+                b"SA" => {
+                    aux.has_sa = true;
+                }
+                _ => {}
+            }
+        }
+        aux
+    }
+}
+
 struct CmmWorkerState {
     alignment: Option<(AlignmentSummaryCollection, Option<ContigReferenceCache>)>,
+    mismatch_info: AlignmentMismatchInfo,
     insert_size: Option<(InsertSizeCollection, bool)>,
     base_distribution: Option<(BaseDistributionByCycleSummary, bool, bool)>,
     quality_distribution: Option<(QualityScoreDistributionSummary, bool, bool, bool)>,
@@ -4859,6 +4926,11 @@ fn run_collectmultiplemetrics_single_pass_with_config(
             .as_ref()
             .map(|(m, _, _, _, ws, _)| (m.clone_empty(), *ws));
         let wgs_template = wgs.as_ref().map(|(m, ..)| m);
+        let need_aux = (need_rg && !read_groups.is_empty())
+            || alignment.is_some()
+            || quality_distribution.is_some()
+            || mean_quality.is_some()
+            || quality_yield.as_ref().is_some_and(|(_, _, uoq, ..)| *uoq);
 
         if let Some((mut combined, _)) = bam_parallel::collect_indexed_parallel_with_hooks(
             input,
@@ -4879,6 +4951,7 @@ fn run_collectmultiplemetrics_single_pass_with_config(
                             }),
                         )
                     }),
+                    mismatch_info: AlignmentMismatchInfo::default(),
                     insert_size: isize_opts.map(|(acc, inc)| (InsertSizeCollection::new(acc), inc)),
                     base_distribution: bd_opts
                         .map(|(a, p)| (BaseDistributionByCycleSummary::default(), a, p)),
@@ -4925,19 +4998,33 @@ fn run_collectmultiplemetrics_single_pass_with_config(
             },
             |state, record, in_bounds| {
                 if in_bounds {
-                    let read_group = if need_rg {
-                        insert_size_read_group_ref_for_bam_record(record, &read_groups)
+                    let record_aux = need_aux.then(|| CmmRecordAux::scan(record));
+                    let read_group = if need_rg && !read_groups.is_empty() {
+                        record_aux
+                            .as_ref()
+                            .and_then(|aux| aux.rg)
+                            .and_then(|rg| read_groups.get(rg))
                     } else {
                         None
                     };
-                    if let Some((metrics, cache)) = state.alignment.as_mut() {
-                        let mismatch_info = alignment_reference_mismatch_bases(
+                    let gc_bias_errors = if let Some((metrics, cache)) = state.alignment.as_mut() {
+                        let has_mismatch = alignment_reference_mismatch_bases_into(
                             record,
                             &target_names,
                             cache.as_mut(),
+                            &mut state.mismatch_info,
                         )?;
-                        metrics.observe(record, read_group, mismatch_info.as_ref());
-                    }
+                        let mismatch_ref = has_mismatch.then_some(&state.mismatch_info);
+                        metrics.observe_with_aux(
+                            record,
+                            read_group,
+                            mismatch_ref,
+                            record_aux.as_ref(),
+                        );
+                        mismatch_ref.and_then(AlignmentMismatchInfo::gc_bias_errors)
+                    } else {
+                        None
+                    };
                     if let Some((metrics, include_duplicates)) = state.insert_size.as_mut() {
                         metrics.observe(record, *include_duplicates, read_group);
                     }
@@ -4945,16 +5032,21 @@ fn run_collectmultiplemetrics_single_pass_with_config(
                         metrics.observe(record, *a, *p);
                     }
                     if let Some((metrics, a, p, inc)) = state.quality_distribution.as_mut() {
-                        metrics.observe(record, *a, *p, *inc);
+                        metrics.observe_with_aux(record, *a, *p, *inc, record_aux.as_ref());
                     }
                     if let Some((metrics, a, p)) = state.mean_quality.as_mut() {
-                        metrics.observe(record, *a, *p);
+                        metrics.observe_with_aux(record, *a, *p, record_aux.as_ref());
                     }
                     if let Some((metrics, uoq, isec, isup)) = state.quality_yield.as_mut() {
-                        metrics.observe(record, *uoq, *isec, *isup);
+                        metrics.observe_with_aux(record, *uoq, *isec, *isup, record_aux.as_ref());
                     }
                     if let Some((metrics, window_size)) = state.gc_bias.as_mut() {
-                        metrics.observe(record, &target_names, *window_size)?;
+                        metrics.observe_with_precomputed_errors(
+                            record,
+                            &target_names,
+                            *window_size,
+                            gc_bias_errors,
+                        )?;
                     }
                 }
                 if state.wgs_active_region
@@ -5105,21 +5197,36 @@ fn run_collectmultiplemetrics_single_pass_with_config(
             cmm_collector_thread_count(active_collectors)
         };
 
+        let need_aux = (need_rg && !read_groups.is_empty())
+            || alignment.is_some()
+            || quality_distribution.is_some()
+            || mean_quality.is_some()
+            || quality_yield.as_ref().is_some_and(|(_, _, uoq, ..)| *uoq);
+        let mut mismatch_info = AlignmentMismatchInfo::default();
         let mut observe_record = |record: &bam::Record| -> Result<(), String> {
-            let read_group = if need_rg {
-                insert_size_read_group_ref_for_bam_record(record, &read_groups)
+            let record_aux = need_aux.then(|| CmmRecordAux::scan(record));
+            let read_group = if need_rg && !read_groups.is_empty() {
+                record_aux
+                    .as_ref()
+                    .and_then(|aux| aux.rg)
+                    .and_then(|rg| read_groups.get(rg))
             } else {
                 None
             };
 
-            if let Some((metrics, ..)) = alignment.as_mut() {
-                let mismatch_info = alignment_reference_mismatch_bases(
+            let gc_bias_errors = if let Some((metrics, ..)) = alignment.as_mut() {
+                let has_mismatch = alignment_reference_mismatch_bases_into(
                     record,
                     &target_names,
                     alignment_reference_cache.as_mut(),
+                    &mut mismatch_info,
                 )?;
-                metrics.observe(record, read_group, mismatch_info.as_ref());
-            }
+                let mismatch_ref = has_mismatch.then_some(&mismatch_info);
+                metrics.observe_with_aux(record, read_group, mismatch_ref, record_aux.as_ref());
+                mismatch_ref.and_then(AlignmentMismatchInfo::gc_bias_errors)
+            } else {
+                None
+            };
             if let Some((metrics, _, _, include_duplicates, ..)) = insert_size.as_mut() {
                 metrics.observe(record, *include_duplicates, read_group);
             }
@@ -5131,16 +5238,22 @@ fn run_collectmultiplemetrics_single_pass_with_config(
             if let Some((metrics, _, _, aligned_reads_only, pf_reads_only, include_no_calls)) =
                 quality_distribution.as_mut()
             {
-                metrics.observe(
+                metrics.observe_with_aux(
                     record,
                     *aligned_reads_only,
                     *pf_reads_only,
                     *include_no_calls,
+                    record_aux.as_ref(),
                 );
             }
             if let Some((metrics, _, _, aligned_reads_only, pf_reads_only)) = mean_quality.as_mut()
             {
-                metrics.observe(record, *aligned_reads_only, *pf_reads_only);
+                metrics.observe_with_aux(
+                    record,
+                    *aligned_reads_only,
+                    *pf_reads_only,
+                    record_aux.as_ref(),
+                );
             }
             if let Some((
                 metrics,
@@ -5150,15 +5263,21 @@ fn run_collectmultiplemetrics_single_pass_with_config(
                 include_supplemental,
             )) = quality_yield.as_mut()
             {
-                metrics.observe(
+                metrics.observe_with_aux(
                     record,
                     *use_original_qualities,
                     *include_secondary,
                     *include_supplemental,
+                    record_aux.as_ref(),
                 );
             }
             if let Some((metrics, _, _, _, window_size, ..)) = gc_bias.as_mut() {
-                metrics.observe(record, &target_names, *window_size)?;
+                metrics.observe_with_precomputed_errors(
+                    record,
+                    &target_names,
+                    *window_size,
+                    gc_bias_errors,
+                )?;
             }
             if let Some((metrics, ..)) = wgs.as_mut() {
                 metrics.observe(record, &target_names)?;
@@ -5335,31 +5454,34 @@ fn run_collectmultiplemetrics_single_pass_with_config(
                     let mut insert_size_metrics = insert_size_worker
                         .lock()
                         .map_err(|_| "insert-size collector lock poisoned".to_string())?;
+                    let mut mismatch_info = AlignmentMismatchInfo::default();
                     for entry in batch {
                         if !entry.gates.alignment && !entry.gates.insert_size {
                             continue;
                         }
                         let record = &entry.record;
-                        let read_group =
-                            insert_size_read_group_for_bam_record(record, read_groups.as_ref());
+                        let record_aux = CmmRecordAux::scan(record);
+                        let read_group = if read_groups.is_empty() {
+                            None
+                        } else {
+                            record_aux.rg.and_then(|rg| read_groups.get(rg))
+                        };
                         if entry.gates.alignment {
-                            let mismatch_info = alignment_reference_mismatch_bases_locked(
+                            let has_mismatch = alignment_reference_mismatch_bases_locked_into(
                                 record,
                                 target_names.as_slice(),
                                 alignment_reference_cache.as_deref(),
+                                &mut mismatch_info,
                             )?;
-                            alignment_metrics.observe(
+                            alignment_metrics.observe_with_aux(
                                 record,
-                                read_group.as_ref(),
-                                mismatch_info.as_ref(),
+                                read_group,
+                                has_mismatch.then_some(&mismatch_info),
+                                Some(&record_aux),
                             );
                         }
                         if entry.gates.insert_size {
-                            insert_size_metrics.observe(
-                                record,
-                                include_duplicates,
-                                read_group.as_ref(),
-                            );
+                            insert_size_metrics.observe(record, include_duplicates, read_group);
                         }
                     }
                     Ok(())
@@ -5376,19 +5498,30 @@ fn run_collectmultiplemetrics_single_pass_with_config(
                     let mut metrics = worker
                         .lock()
                         .map_err(|_| "alignment collector lock poisoned".to_string())?;
+                    let mut mismatch_info = AlignmentMismatchInfo::default();
                     for entry in batch {
                         if !entry.gates.alignment {
                             continue;
                         }
                         let record = &entry.record;
-                        let read_group =
-                            insert_size_read_group_for_bam_record(record, read_groups.as_ref());
-                        let mismatch_info = alignment_reference_mismatch_bases_locked(
+                        let record_aux = CmmRecordAux::scan(record);
+                        let read_group = if read_groups.is_empty() {
+                            None
+                        } else {
+                            record_aux.rg.and_then(|rg| read_groups.get(rg))
+                        };
+                        let has_mismatch = alignment_reference_mismatch_bases_locked_into(
                             record,
                             target_names.as_slice(),
                             alignment_reference_cache.as_deref(),
+                            &mut mismatch_info,
                         )?;
-                        metrics.observe(record, read_group.as_ref(), mismatch_info.as_ref());
+                        metrics.observe_with_aux(
+                            record,
+                            read_group,
+                            has_mismatch.then_some(&mismatch_info),
+                            Some(&record_aux),
+                        );
                     }
                     Ok(())
                 }));
@@ -5797,20 +5930,10 @@ fn run_collectmultiplemetrics_single_pass_with_config(
     Ok(())
 }
 
+#[cfg(test)]
 const PARALLEL_WGS_MIN_CORES: usize = 4;
 
-fn collectmultiplemetrics_parallel_wgs_split(
-    args: &PicardArgs,
-    programs: &[String],
-) -> Result<Option<Vec<String>>, CommandError> {
-    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    Ok(parallel_wgs_split_for(
-        programs,
-        optional_scalar(args, "STOP_AFTER")?.is_some(),
-        cores,
-    ))
-}
-
+#[cfg(test)]
 fn parallel_wgs_split_for(
     programs: &[String],
     stop_after: bool,
@@ -5879,29 +6002,6 @@ fn run_collectmultiplemetrics(args: &[String]) -> Result<(), CommandError> {
     let file_extension = optional_scalar(&args, "FILE_EXTENSION")?.unwrap_or_default();
     let programs = collectmultiplemetrics_programs(&args)?;
     if collectmultiplemetrics_can_single_pass(&input, &programs) {
-        if let Some(shared_pass) = collectmultiplemetrics_parallel_wgs_split(&args, &programs)? {
-            let wgs_args = collectmultiplemetrics_wgs_child_args(
-                &args,
-                &input,
-                &output,
-                &file_extension,
-                &[],
-            )?;
-            return std::thread::scope(|scope| {
-                let wgs = scope.spawn(|| run_collectwgsmetrics(&wgs_args));
-                let shared = run_collectmultiplemetrics_single_pass(
-                    &args,
-                    &input,
-                    &output,
-                    &file_extension,
-                    &shared_pass,
-                );
-                let wgs = wgs.join().map_err(|_| {
-                    CommandError::from("CollectWgsMetrics worker panicked".to_string())
-                })?;
-                shared.and(wgs)
-            });
-        }
         return run_collectmultiplemetrics_single_pass(
             &args,
             &input,
@@ -10116,19 +10216,20 @@ impl AlignmentSummaryCollection {
         }
     }
 
-    fn observe(
+    fn observe_with_aux(
         &mut self,
         record: &bam::Record,
         read_group: Option<&InsertSizeReadGroup>,
         mismatch_info: Option<&AlignmentMismatchInfo>,
+        aux: Option<&CmmRecordAux<'_>>,
     ) {
-        self.all_reads.observe(record, mismatch_info);
+        self.all_reads.observe_with_aux(record, mismatch_info, aux);
         if self.accumulation == AlignmentAccumulation::Sample {
             if let Some(read_group) = read_group {
                 self.samples
                     .entry(read_group.sample.clone())
                     .or_default()
-                    .observe(record, mismatch_info);
+                    .observe_with_aux(record, mismatch_info, aux);
             }
         } else if self.accumulation == AlignmentAccumulation::Library {
             if let Some(read_group) = read_group {
@@ -10139,7 +10240,7 @@ impl AlignmentSummaryCollection {
                         summary: AlignmentSummarySet::default(),
                     })
                     .summary
-                    .observe(record, mismatch_info);
+                    .observe_with_aux(record, mismatch_info, aux);
             }
         } else if self.accumulation == AlignmentAccumulation::ReadGroup
             && let Some(read_group) = read_group
@@ -10152,7 +10253,7 @@ impl AlignmentSummaryCollection {
                     summary: AlignmentSummarySet::default(),
                 })
                 .summary
-                .observe(record, mismatch_info);
+                .observe_with_aux(record, mismatch_info, aux);
         }
     }
 
@@ -10334,21 +10435,26 @@ impl AlignmentSummarySet {
         self.pair.merge_from(&other.pair);
     }
 
-    fn observe(&mut self, record: &bam::Record, mismatch_info: Option<&AlignmentMismatchInfo>) {
+    fn observe_with_aux(
+        &mut self,
+        record: &bam::Record,
+        mismatch_info: Option<&AlignmentMismatchInfo>,
+        aux: Option<&CmmRecordAux<'_>>,
+    ) {
         if record.is_secondary() || record.is_supplementary() {
             return;
         }
         if record.is_paired() {
             self.saw_paired = true;
             if record.is_first_in_template() {
-                self.first.observe(record, mismatch_info);
+                self.first.observe_with_aux(record, mismatch_info, aux);
             } else if record.is_last_in_template() {
-                self.second.observe(record, mismatch_info);
+                self.second.observe_with_aux(record, mismatch_info, aux);
             } else {
-                self.pair_other.observe(record, mismatch_info);
+                self.pair_other.observe_with_aux(record, mismatch_info, aux);
             }
         } else {
-            self.unpaired.observe(record, mismatch_info);
+            self.unpaired.observe_with_aux(record, mismatch_info, aux);
         }
     }
 
@@ -10560,7 +10666,17 @@ impl AlignmentSummary {
         merge_histogram(&mut self.aligned_read_lengths, &other.aligned_read_lengths);
     }
 
+    #[cfg(test)]
     fn observe(&mut self, record: &bam::Record, mismatch_info: Option<&AlignmentMismatchInfo>) {
+        self.observe_with_aux(record, mismatch_info, None);
+    }
+
+    fn observe_with_aux(
+        &mut self,
+        record: &bam::Record,
+        mismatch_info: Option<&AlignmentMismatchInfo>,
+        aux: Option<&CmmRecordAux<'_>>,
+    ) {
         let read_length = record.seq_len() as u64;
         let raw_cigar = record.raw_cigar();
         let is_reverse = record.is_reverse();
@@ -10582,7 +10698,7 @@ impl AlignmentSummary {
         self.total_read_lengths[usize_or_max(read_length)] += 1;
         self.pf_reads += 1;
         self.pf_read_bases += read_length;
-        if is_noise_read(record) {
+        if aux.map_or_else(|| is_noise_read(record), |aux| aux.is_noise) {
             self.pf_noise_reads += 1;
         }
         let seq = record.seq();
@@ -10623,9 +10739,10 @@ impl AlignmentSummary {
                 self.forward_aligned_reads += 1;
             }
             if record.is_paired() {
+                let has_sa = aux.map(|aux| aux.has_sa);
                 if record.is_mate_unmapped() {
                     self.pf_reads_improper_pairs += 1;
-                    if is_chimeric_bam_record(record) {
+                    if is_chimeric_bam_record_with_sa(record, has_sa) {
                         self.chimeras += 1;
                     }
                 } else {
@@ -10633,7 +10750,7 @@ impl AlignmentSummary {
                     if !record.is_proper_pair() {
                         self.pf_reads_improper_pairs += 1;
                     }
-                    if is_chimeric_bam_record(record) {
+                    if is_chimeric_bam_record_with_sa(record, has_sa) {
                         self.chimeras += 1;
                     }
                 }
@@ -11013,54 +11130,77 @@ fn q20_match_bases_raw(raw_cigar: &[u32], qualities: &[u8]) -> u64 {
     q20
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct AlignmentMismatchInfo {
     count: u64,
+    indel_bases: u64,
+    has_valid_pos: bool,
     mismatch_cycles: Vec<usize>,
 }
 
-fn alignment_reference_mismatch_bases(
+impl AlignmentMismatchInfo {
+    fn gc_bias_errors(&self) -> Option<u64> {
+        self.has_valid_pos.then_some(self.count + self.indel_bases)
+    }
+}
+
+fn alignment_reference_mismatch_bases_into(
     record: &bam::Record,
     target_names: &[String],
     reference_cache: Option<&mut ContigReferenceCache>,
-) -> Result<Option<AlignmentMismatchInfo>, String> {
+    out: &mut AlignmentMismatchInfo,
+) -> Result<bool, String> {
     let Some(reference_cache) = reference_cache else {
-        return Ok(None);
+        return Ok(false);
     };
     if record.is_unmapped() || record.tid() < 0 {
-        return Ok(None);
+        return Ok(false);
     }
     let sequence = reference_cache.contig_sequence(
         usize_or_max(record.tid()),
         target_names,
         "CollectAlignmentSummaryMetrics",
     )?;
-    record_reference_mismatch_bases(record, sequence).map(Some)
+    record_reference_mismatch_bases_into(record, sequence, out)?;
+    Ok(true)
 }
 
-fn alignment_reference_mismatch_bases_locked(
+fn alignment_reference_mismatch_bases_locked_into(
     record: &bam::Record,
     target_names: &[String],
     reference_cache: Option<&Mutex<ContigReferenceCache>>,
-) -> Result<Option<AlignmentMismatchInfo>, String> {
+    out: &mut AlignmentMismatchInfo,
+) -> Result<bool, String> {
     let Some(reference_cache) = reference_cache else {
-        return Ok(None);
+        return Ok(false);
     };
     let mut reference_cache = reference_cache
         .lock()
         .map_err(|_| "CollectAlignmentSummaryMetrics reference cache lock poisoned".to_string())?;
-    alignment_reference_mismatch_bases(record, target_names, Some(&mut reference_cache))
+    alignment_reference_mismatch_bases_into(record, target_names, Some(&mut reference_cache), out)
 }
 
+#[cfg(test)]
 fn record_reference_mismatch_bases(
     record: &bam::Record,
     reference: &[u8],
 ) -> Result<AlignmentMismatchInfo, String> {
+    let mut out = AlignmentMismatchInfo::default();
+    record_reference_mismatch_bases_into(record, reference, &mut out)?;
+    Ok(out)
+}
+
+fn record_reference_mismatch_bases_into(
+    record: &bam::Record,
+    reference: &[u8],
+    out: &mut AlignmentMismatchInfo,
+) -> Result<(), String> {
+    out.count = 0;
+    out.indel_bases = 0;
+    out.has_valid_pos = false;
+    out.mismatch_cycles.clear();
     if record.pos() < 0 {
-        return Ok(AlignmentMismatchInfo {
-            count: 0,
-            mismatch_cycles: Vec::new(),
-        });
+        return Ok(());
     }
     let mut read_offset = 0_usize;
     let mut reference_offset = usize_or_max(record.pos());
@@ -11068,7 +11208,7 @@ fn record_reference_mismatch_bases(
     let encoded = record.seq().encoded;
     let is_reverse = record.is_reverse();
     let mut mismatches = 0_u64;
-    let mut mismatch_cycles = Vec::new();
+    let mut indel_bases = 0_u64;
 
     for &raw in record.raw_cigar() {
         let length = (raw >> 4) as usize;
@@ -11099,7 +11239,7 @@ fn record_reference_mismatch_bases(
                             } else {
                                 read_idx
                             };
-                            mismatch_cycles.push(cycle);
+                            out.mismatch_cycles.push(cycle);
                         }
                     }
                 }
@@ -11129,19 +11269,31 @@ fn record_reference_mismatch_bases(
                         } else {
                             read_idx
                         };
-                        mismatch_cycles.push(cycle);
+                        out.mismatch_cycles.push(cycle);
                     }
                 }
                 read_offset = read_end;
                 mismatches += length as u64;
             }
-            1 | 4 => {
+            1 => {
+                read_offset = read_offset
+                    .checked_add(length)
+                    .filter(|end| *end <= seq_len)
+                    .ok_or_else(|| "malformed CollectAlignmentSummaryMetrics CIGAR".to_string())?;
+                indel_bases += length as u64;
+            }
+            4 => {
                 read_offset = read_offset
                     .checked_add(length)
                     .filter(|end| *end <= seq_len)
                     .ok_or_else(|| "malformed CollectAlignmentSummaryMetrics CIGAR".to_string())?;
             }
-            2 | 3 => {
+            2 => {
+                reference_offset =
+                    collect_alignment_checked_reference_end(reference_offset, length, reference)?;
+                indel_bases += length as u64;
+            }
+            3 => {
                 reference_offset =
                     collect_alignment_checked_reference_end(reference_offset, length, reference)?;
             }
@@ -11149,10 +11301,10 @@ fn record_reference_mismatch_bases(
         }
     }
 
-    Ok(AlignmentMismatchInfo {
-        count: mismatches,
-        mismatch_cycles,
-    })
+    out.count = mismatches;
+    out.indel_bases = indel_bases;
+    out.has_valid_pos = true;
+    Ok(())
 }
 
 fn collect_alignment_checked_reference_end(
@@ -11216,11 +11368,11 @@ fn q20_match_bases_from_sam(cigar: &[u8], qualities: &[u8]) -> Result<u64, Strin
     Ok(q20)
 }
 
-fn is_chimeric_bam_record(record: &bam::Record) -> bool {
+fn is_chimeric_bam_record_with_sa(record: &bam::Record, has_sa: Option<bool>) -> bool {
     if !record.is_paired() || record.is_unmapped() {
         return false;
     }
-    if record.aux(b"SA").is_ok() {
+    if has_sa.unwrap_or_else(|| record.aux(b"SA").is_ok()) {
         return true;
     }
     if record.is_mate_unmapped() {
@@ -11667,6 +11819,23 @@ impl QualityYieldSummary {
         include_secondary: bool,
         include_supplemental: bool,
     ) {
+        self.observe_with_aux(
+            record,
+            use_original_qualities,
+            include_secondary,
+            include_supplemental,
+            None,
+        );
+    }
+
+    fn observe_with_aux(
+        &mut self,
+        record: &bam::Record,
+        use_original_qualities: bool,
+        include_secondary: bool,
+        include_supplemental: bool,
+        aux: Option<&CmmRecordAux<'_>>,
+    ) {
         if record.is_secondary() && !include_secondary {
             return;
         }
@@ -11676,8 +11845,10 @@ impl QualityYieldSummary {
 
         let is_pf = !record.is_quality_check_failed();
         let read_length = record.seq_len() as u64;
-        if use_original_qualities && let Some(original) = original_quality_values(record) {
-            self.observe_quality_values(&original, is_pf, 0, read_length);
+        if use_original_qualities
+            && let Some(original) = aux.map_or_else(|| original_quality_str(record), |aux| aux.oq)
+        {
+            self.observe_quality_values(original.as_bytes(), is_pf, 33, read_length);
         } else {
             self.observe_quality_values(hts_io::base_qualities(record), is_pf, 0, read_length);
         }
@@ -12591,6 +12762,23 @@ impl QualityScoreDistributionSummary {
         pf_reads_only: bool,
         include_no_calls: bool,
     ) {
+        self.observe_with_aux(
+            record,
+            aligned_reads_only,
+            pf_reads_only,
+            include_no_calls,
+            None,
+        );
+    }
+
+    fn observe_with_aux(
+        &mut self,
+        record: &bam::Record,
+        aligned_reads_only: bool,
+        pf_reads_only: bool,
+        include_no_calls: bool,
+        aux: Option<&CmmRecordAux<'_>>,
+    ) {
         if skip_quality_metric_record(record, aligned_reads_only, pf_reads_only) {
             return;
         }
@@ -12616,16 +12804,24 @@ impl QualityScoreDistributionSummary {
                 self.counts[usize::from(quality)] += 1;
             }
         }
-        if let Some(original_qualities) = original_quality_values(record) {
+        let original_qualities = aux.map_or_else(|| original_quality_str(record), |aux| aux.oq);
+        if let Some(original_qualities) = original_qualities {
             self.has_original = true;
             if check_nocalls {
-                for (index, quality) in original_qualities.into_iter().enumerate() {
+                for (index, quality) in original_qualities
+                    .bytes()
+                    .map(|quality| quality.saturating_sub(33))
+                    .enumerate()
+                {
                     if index >= seq_len || bam_parallel::bam_nibble(encoded, index) != 0xf {
                         self.original_counts[usize::from(quality)] += 1;
                     }
                 }
             } else {
-                for quality in original_qualities {
+                for quality in original_qualities
+                    .bytes()
+                    .map(|quality| quality.saturating_sub(33))
+                {
                     self.original_counts[usize::from(quality)] += 1;
                 }
             }
@@ -12668,48 +12864,45 @@ impl QualityScoreDistributionSummary {
     }
 }
 
+const BASE_NIBBLE_TO_SLOT: [u8; 16] = [4, 0, 1, 4, 2, 4, 4, 4, 3, 4, 4, 4, 4, 4, 4, 4];
+const BASE_CYCLE_FLUSH_READS: u32 = 1_000_000;
+
 #[derive(Debug, Default)]
 struct BaseDistributionByCycleSummary {
+    first_hot: Vec<[u32; 5]>,
+    second_hot: Vec<[u32; 5]>,
     first: Vec<BaseCycleCounts>,
     second: Vec<BaseCycleCounts>,
+    hot_reads: u32,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
 struct BaseCycleCounts {
-    nibbles: [u64; 16],
+    counts: [u64; 5],
 }
 
 impl BaseCycleCounts {
-    #[inline]
-    fn observe_nibble(&mut self, nib: u8) {
-        self.nibbles[usize::from(nib & 0xf)] += 1;
-    }
-
     fn merge_from(&mut self, other: Self) {
-        for (dst, src) in self.nibbles.iter_mut().zip(other.nibbles) {
+        for (dst, src) in self.counts.iter_mut().zip(other.counts) {
             *dst += src;
         }
     }
 
-    fn observe(&mut self, base: u8) {
-        let nib = match base.to_ascii_uppercase() {
-            b'A' => 1,
-            b'C' => 2,
-            b'G' => 4,
-            b'T' => 8,
-            _ => 15,
-        };
-        self.nibbles[nib] += 1;
+    fn merge_hot(&mut self, other: [u32; 5]) {
+        for (dst, src) in self.counts.iter_mut().zip(other) {
+            *dst += u64::from(src);
+        }
     }
 
-    fn folded(self) -> (u64, u64, u64, u64, u64) {
-        let adenine = self.nibbles[1];
-        let cytosine = self.nibbles[2];
-        let guanine = self.nibbles[4];
-        let thymine = self.nibbles[8];
-        let total: u64 = self.nibbles.iter().sum();
-        let no_call = total - (adenine + cytosine + guanine + thymine);
-        (adenine, cytosine, guanine, thymine, no_call)
+    fn observe(&mut self, base: u8) {
+        let slot = match base.to_ascii_uppercase() {
+            b'A' => 0,
+            b'C' => 1,
+            b'G' => 2,
+            b'T' => 3,
+            _ => 4,
+        };
+        self.counts[slot] += 1;
     }
 }
 
@@ -12720,21 +12913,35 @@ fn ensure_base_cycle_capacity(cycles: &mut Vec<BaseCycleCounts>, needed: usize) 
 }
 
 impl BaseDistributionByCycleSummary {
+    fn flush_hot(&mut self) {
+        Self::flush_hot_end(&mut self.first, &mut self.first_hot);
+        Self::flush_hot_end(&mut self.second, &mut self.second_hot);
+        self.hot_reads = 0;
+    }
+
+    fn flush_hot_end(cold: &mut Vec<BaseCycleCounts>, hot: &mut [[u32; 5]]) {
+        ensure_base_cycle_capacity(cold, hot.len());
+        for (dst, src) in cold.iter_mut().zip(hot.iter_mut()) {
+            for (d, s) in dst.counts.iter_mut().zip(src.iter_mut()) {
+                *d += u64::from(*s);
+                *s = 0;
+            }
+        }
+    }
+
+    fn merge_end(dst: &mut Vec<BaseCycleCounts>, cold: &[BaseCycleCounts], hot: &[[u32; 5]]) {
+        ensure_base_cycle_capacity(dst, cold.len().max(hot.len()));
+        for (d, &s) in dst.iter_mut().zip(cold) {
+            d.merge_from(s);
+        }
+        for (d, &s) in dst.iter_mut().zip(hot) {
+            d.merge_hot(s);
+        }
+    }
+
     fn merge_from(&mut self, other: &Self) {
-        if self.first.len() < other.first.len() {
-            self.first
-                .resize(other.first.len(), BaseCycleCounts::default());
-        }
-        for (dst, &src) in self.first.iter_mut().zip(&other.first) {
-            dst.merge_from(src);
-        }
-        if self.second.len() < other.second.len() {
-            self.second
-                .resize(other.second.len(), BaseCycleCounts::default());
-        }
-        for (dst, &src) in self.second.iter_mut().zip(&other.second) {
-            dst.merge_from(src);
-        }
+        Self::merge_end(&mut self.first, &other.first, &other.first_hot);
+        Self::merge_end(&mut self.second, &other.second, &other.second_hot);
     }
 
     fn observe(&mut self, record: &bam::Record, aligned_reads_only: bool, pf_reads_only: bool) {
@@ -12745,35 +12952,47 @@ impl BaseDistributionByCycleSummary {
         if len == 0 {
             return;
         }
+        if self.hot_reads >= BASE_CYCLE_FLUSH_READS {
+            self.flush_hot();
+        }
+        self.hot_reads += 1;
         let encoded = record.seq().encoded;
         let is_second_end = record.is_paired() && record.is_last_in_template();
         let cycles = if is_second_end {
-            &mut self.second
+            &mut self.second_hot
         } else {
-            &mut self.first
+            &mut self.first_hot
         };
-        ensure_base_cycle_capacity(cycles, len);
+        if cycles.len() < len {
+            cycles.resize(len, [0; 5]);
+        }
         let dst = &mut cycles[..len];
         let pairs = len / 2;
         if record.is_reverse() {
-            let mut out = 0_usize;
-            if !len.is_multiple_of(2) {
-                dst[0].observe_nibble(encoded[pairs] >> 4);
-                out = 1;
-            }
-            for &byte in encoded[..pairs].iter().rev() {
-                dst[out].observe_nibble(byte & 0xf);
-                dst[out + 1].observe_nibble(byte >> 4);
-                out += 2;
+            let tail = if len.is_multiple_of(2) {
+                dst
+            } else {
+                let nib = usize::from(encoded[pairs] >> 4);
+                dst[0][usize::from(BASE_NIBBLE_TO_SLOT[nib])] += 1;
+                &mut dst[1..]
+            };
+            for (pair, &byte) in tail
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(encoded[..pairs].iter().rev())
+            {
+                pair[0][usize::from(BASE_NIBBLE_TO_SLOT[usize::from(byte & 0xf)])] += 1;
+                pair[1][usize::from(BASE_NIBBLE_TO_SLOT[usize::from(byte >> 4)])] += 1;
             }
         } else {
-            for (pair_idx, &byte) in encoded.iter().take(pairs).enumerate() {
-                let c = pair_idx * 2;
-                dst[c].observe_nibble(byte >> 4);
-                dst[c + 1].observe_nibble(byte & 0xf);
+            for (pair, &byte) in dst.as_chunks_mut::<2>().0.iter_mut().zip(encoded) {
+                pair[0][usize::from(BASE_NIBBLE_TO_SLOT[usize::from(byte >> 4)])] += 1;
+                pair[1][usize::from(BASE_NIBBLE_TO_SLOT[usize::from(byte & 0xf)])] += 1;
             }
             if !len.is_multiple_of(2) {
-                dst[len - 1].observe_nibble(encoded[pairs] >> 4);
+                let nib = usize::from(encoded[pairs] >> 4);
+                dst[len - 1][usize::from(BASE_NIBBLE_TO_SLOT[nib])] += 1;
             }
         }
     }
@@ -12782,8 +13001,9 @@ impl BaseDistributionByCycleSummary {
         let mut output = String::new();
         output.push_str("## METRICS CLASS\tpicard.analysis.BaseDistributionByCycleMetrics\n");
         output.push_str("READ_END\tCYCLE\tPCT_A\tPCT_C\tPCT_G\tPCT_T\tPCT_N\n");
-        write_base_distribution_read_end(&mut output, 1, &self.first, 0);
-        write_base_distribution_read_end(&mut output, 2, &self.second, self.first.len());
+        let first_len = self.first.len().max(self.first_hot.len());
+        write_base_distribution_read_end(&mut output, 1, &self.first, &self.first_hot, 0);
+        write_base_distribution_read_end(&mut output, 2, &self.second, &self.second_hot, first_len);
         output
     }
 }
@@ -12791,11 +13011,19 @@ impl BaseDistributionByCycleSummary {
 fn write_base_distribution_read_end(
     output: &mut String,
     read_end: u8,
-    cycles: &[BaseCycleCounts],
+    cold: &[BaseCycleCounts],
+    hot: &[[u32; 5]],
     cycle_offset: usize,
 ) {
-    for (index, counts) in cycles.iter().enumerate() {
-        let (adenine, cytosine, guanine, thymine, no_call) = counts.folded();
+    let len = cold.len().max(hot.len());
+    for index in 0..len {
+        let mut counts = cold.get(index).map_or([0_u64; 5], |c| c.counts);
+        if let Some(h) = hot.get(index) {
+            for (d, &s) in counts.iter_mut().zip(h) {
+                *d += u64::from(s);
+            }
+        }
+        let [adenine, cytosine, guanine, thymine, no_call] = counts;
         let total = adenine + cytosine + guanine + thymine + no_call;
         if total == 0 {
             continue;
@@ -13049,6 +13277,16 @@ impl GcBiasMetricsSummary {
         target_names: &[String],
         window_size: usize,
     ) -> Result<(), String> {
+        self.observe_with_precomputed_errors(record, target_names, window_size, None)
+    }
+
+    fn observe_with_precomputed_errors(
+        &mut self,
+        record: &bam::Record,
+        target_names: &[String],
+        window_size: usize,
+        precomputed_errors: Option<u64>,
+    ) -> Result<(), String> {
         if !record.is_paired() || record.is_first_in_template() {
             self.total_clusters += 1;
             if self.emit_unique && !record.is_duplicate() {
@@ -13131,7 +13369,11 @@ impl GcBiasMetricsSummary {
             return Ok(());
         };
         let bases = record.seq_len() as u64;
-        let errors = gc_bias_error_count(record, reference)?;
+        let errors = if let Some(errors) = precomputed_errors {
+            errors
+        } else {
+            gc_bias_error_count(record, reference)?
+        };
         self.read_starts[gc] += 1;
         self.bases_by_gc[gc] += bases;
         self.errors_by_gc[gc] += errors;
@@ -13789,6 +14031,16 @@ impl MeanQualityByCycleSummary {
     }
 
     fn observe(&mut self, record: &bam::Record, aligned_reads_only: bool, pf_reads_only: bool) {
+        self.observe_with_aux(record, aligned_reads_only, pf_reads_only, None);
+    }
+
+    fn observe_with_aux(
+        &mut self,
+        record: &bam::Record,
+        aligned_reads_only: bool,
+        pf_reads_only: bool,
+        aux: Option<&CmmRecordAux<'_>>,
+    ) {
         if skip_quality_metric_record(record, aligned_reads_only, pf_reads_only) {
             return;
         }
@@ -13816,7 +14068,8 @@ impl MeanQualityByCycleSummary {
                 }
             }
         }
-        if let Some(original_qualities) = original_quality_values(record) {
+        let original_qualities = aux.map_or_else(|| original_quality_str(record), |aux| aux.oq);
+        if let Some(original_qualities) = original_qualities {
             self.original_records += 1;
             let cycles = if is_second {
                 &mut self.original_second
@@ -13826,13 +14079,16 @@ impl MeanQualityByCycleSummary {
             if !original_qualities.is_empty() {
                 let len = original_qualities.len();
                 ensure_cycle_quality_capacity(cycles, len);
+                let decoded = original_qualities
+                    .bytes()
+                    .map(|quality| quality.saturating_sub(33));
                 if is_reverse {
-                    for (slot, quality) in cycles[..len].iter_mut().rev().zip(original_qualities) {
+                    for (slot, quality) in cycles[..len].iter_mut().rev().zip(decoded) {
                         slot.quality_sum += u64::from(quality);
                         slot.count += 1;
                     }
                 } else {
-                    for (slot, quality) in cycles[..len].iter_mut().zip(original_qualities) {
+                    for (slot, quality) in cycles[..len].iter_mut().zip(decoded) {
                         slot.quality_sum += u64::from(quality);
                         slot.count += 1;
                     }
@@ -14732,14 +14988,9 @@ fn skip_quality_metric_record(
         || (pf_reads_only && record.is_quality_check_failed())
 }
 
-fn original_quality_values(record: &bam::Record) -> Option<Vec<u8>> {
+fn original_quality_str(record: &bam::Record) -> Option<&str> {
     if let Ok(Aux::String(qualities)) = record.aux(b"OQ") {
-        return Some(
-            qualities
-                .bytes()
-                .map(|quality| quality.saturating_sub(33))
-                .collect(),
-        );
+        return Some(qualities);
     }
     None
 }

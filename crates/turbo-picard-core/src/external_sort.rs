@@ -990,32 +990,41 @@ fn write_compressed_run(
             )?);
         }
     } else {
-        let batch_size = worker_threads.saturating_mul(2).max(2);
+        let batch_size = worker_threads.saturating_mul(16).max(2);
         for batch in ranges.chunks(batch_size) {
-            let results: Vec<Result<CompressedBlockFrame, SortError>> =
+            let active_workers = worker_threads.min(batch.len());
+            let per_worker = batch.len().div_ceil(active_workers);
+            let results: Vec<Result<Vec<CompressedBlockFrame>, SortError>> =
                 std::thread::scope(|scope| {
                     let handles: Vec<_> = batch
-                        .iter()
-                        .map(|range| {
-                            let slice = &entries[range.clone()];
+                        .chunks(per_worker)
+                        .map(|worker_ranges| {
                             scope.spawn(move || {
                                 let mut raw = Vec::with_capacity(COMPRESSED_BLOCK_RAW_BYTES);
                                 let mut compressed = Vec::with_capacity(COMPRESSED_BLOCK_RAW_BYTES);
                                 let mut prev_key = Vec::new();
-                                let (raw_len, codec) = build_compressed_block_frame(
-                                    slice,
-                                    arena,
-                                    omit_ordinal,
-                                    &mut raw,
-                                    &mut compressed,
-                                    &mut prev_key,
-                                )?;
-                                let bytes = if codec == CODEC_LZ4 { compressed } else { raw };
-                                Ok(CompressedBlockFrame {
-                                    raw_len,
-                                    codec,
-                                    bytes,
-                                })
+                                let mut frames = Vec::with_capacity(worker_ranges.len());
+                                for range in worker_ranges {
+                                    let (raw_len, codec) = build_compressed_block_frame(
+                                        &entries[range.clone()],
+                                        arena,
+                                        omit_ordinal,
+                                        &mut raw,
+                                        &mut compressed,
+                                        &mut prev_key,
+                                    )?;
+                                    let bytes = if codec == CODEC_LZ4 {
+                                        compressed.clone()
+                                    } else {
+                                        raw.clone()
+                                    };
+                                    frames.push(CompressedBlockFrame {
+                                        raw_len,
+                                        codec,
+                                        bytes,
+                                    });
+                                }
+                                Ok(frames)
                             })
                         })
                         .collect();
@@ -1030,14 +1039,15 @@ fn write_compressed_run(
                         })
                         .collect()
                 });
-            for frame_result in results {
-                let frame = frame_result?;
-                bytes_written = bytes_written.saturating_add(write_compressed_frame(
-                    &mut writer,
-                    frame.raw_len,
-                    frame.codec,
-                    &frame.bytes,
-                )?);
+            for frames_result in results {
+                for frame in frames_result? {
+                    bytes_written = bytes_written.saturating_add(write_compressed_frame(
+                        &mut writer,
+                        frame.raw_len,
+                        frame.codec,
+                        &frame.bytes,
+                    )?);
+                }
             }
         }
     }

@@ -84,8 +84,14 @@ impl ProgramGroups {
     }
 
     pub(crate) fn retag(&self, record: &mut bam::Record) -> Result<(), rust_htslib::errors::Error> {
-        if self.chained.is_empty() {
-            return Ok(());
+        match self.chained.as_slice() {
+            [] => return Ok(()),
+            [(None, id)] => return record.push_aux(b"PG", Aux::String(id)),
+            [(Some(_), id)] => {
+                let _ = record.remove_aux(b"PG");
+                return record.push_aux(b"PG", Aux::String(id));
+            }
+            _ => {}
         }
         let mut single_char = [0_u8; 1];
         let existing = match record.aux(b"PG") {
@@ -290,5 +296,69 @@ mod tests {
         assert_eq!(positive_base36(0), "0");
         assert_eq!(positive_base36(16), "G");
         assert_eq!(positive_base36(36), "10");
+    }
+
+    #[test]
+    fn retag_fast_paths_handle_single_untagged_single_tagged_and_multi_pg() {
+        let mut header = header_with_program_ids(&[]);
+        let mut seen = ProgramGroupsSeen::default();
+        seen.observe_value(None);
+        let untagged_groups = ProgramGroups::chain(
+            &mut header,
+            &seen,
+            PROGRAM_RECORD_ID,
+            PROGRAM_RECORD_ID,
+            "test",
+            "cl",
+        );
+        let mut untagged = bam::Record::new();
+        untagged.set(b"r1", None, b"ACGT", &[30; 4]);
+        untagged_groups.retag(&mut untagged).unwrap();
+        assert_eq!(untagged.aux(b"PG").unwrap(), Aux::String("MarkDuplicates"));
+
+        let mut header = header_with_program_ids(&["bwa"]);
+        let mut seen = ProgramGroupsSeen::default();
+        seen.observe_value(Some(b"bwa"));
+        let single_tagged_groups = ProgramGroups::chain(
+            &mut header,
+            &seen,
+            PROGRAM_RECORD_ID,
+            PROGRAM_RECORD_ID,
+            "test",
+            "cl",
+        );
+        let mut tagged = bam::Record::new();
+        tagged.set(b"r2", None, b"ACGT", &[30; 4]);
+        tagged.push_aux(b"PG", Aux::String("bwa")).unwrap();
+        single_tagged_groups.retag(&mut tagged).unwrap();
+        assert_eq!(tagged.aux(b"PG").unwrap(), Aux::String("MarkDuplicates"));
+
+        let mut header = header_with_program_ids(&["bwa"]);
+        let mut seen = ProgramGroupsSeen::default();
+        seen.observe_value(Some(b"bwa"));
+        seen.observe_value(None);
+        let multi_groups = ProgramGroups::chain(
+            &mut header,
+            &seen,
+            PROGRAM_RECORD_ID,
+            PROGRAM_RECORD_ID,
+            "test",
+            "cl",
+        );
+        let mut r_bwa = bam::Record::new();
+        r_bwa.set(b"r3", None, b"ACGT", &[30; 4]);
+        r_bwa.push_aux(b"PG", Aux::String("bwa")).unwrap();
+        multi_groups.retag(&mut r_bwa).unwrap();
+        assert_eq!(
+            r_bwa.aux(b"PG").unwrap(),
+            Aux::String(multi_groups.id_for(Some(b"bwa")).unwrap())
+        );
+        let mut r_none = bam::Record::new();
+        r_none.set(b"r4", None, b"ACGT", &[30; 4]);
+        multi_groups.retag(&mut r_none).unwrap();
+        assert_eq!(
+            r_none.aux(b"PG").unwrap(),
+            Aux::String(multi_groups.id_for(None).unwrap())
+        );
     }
 }

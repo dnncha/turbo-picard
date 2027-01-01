@@ -531,6 +531,10 @@ impl NameWindow {
         self.newest.is_empty()
     }
 
+    fn live_count(&self) -> usize {
+        self.expiry.len()
+    }
+
     fn clear(&mut self) {
         while let Some(Reverse((_, slot))) = self.expiry.pop() {
             self.entries[slot].serial = 0;
@@ -941,7 +945,7 @@ impl WgsCollector {
 
     pub(crate) fn finish(&mut self) {
         self.state.leave_contig();
-        for quality in 0..256 {
+        for quality in usize::from(LOWEST_COUNTED_QUALITY)..256 {
             self.state.base_quality_histogram[quality] += self
                 .state
                 .quality_lanes
@@ -1107,9 +1111,11 @@ impl WgsState {
                 depths.copy_within(offset.., 0);
                 depths.truncate(live);
             }
-            let live = self.raw.len() - offset;
-            self.raw.copy_within(offset.., 0);
-            self.raw.truncate(live);
+            if self.simulate_accumulation {
+                let live = self.raw.len() - offset;
+                self.raw.copy_within(offset.., 0);
+                self.raw.truncate(live);
+            }
             self.window_offset = 0;
         }
     }
@@ -1119,7 +1125,9 @@ impl WgsState {
         if required > self.high_quality.len() {
             self.high_quality.resize(required, 0);
             self.unfiltered.resize(required, 0);
-            self.raw.resize(required, 0);
+            if self.simulate_accumulation {
+                self.raw.resize(required, 0);
+            }
         }
     }
 
@@ -1296,21 +1304,22 @@ impl WgsState {
             guard,
         };
         let (window_lo, window_hi) = self.locus_window.unwrap_or((0, usize::MAX));
+        if !self.simulate_accumulation
+            && self.names.live_count() + 1 >= self.options.locus_accumulation_cap as usize
+        {
+            self.accumulation_cap_reached = true;
+        }
         let mut reference_offset = start;
         let mut read_offset = 0;
         for raw in cigar {
             let length = (raw >> 4) as usize;
             match raw & 0xf {
                 0 | 7 | 8 => {
-                    let from = self.window_offset + reference_offset - self.window_base;
-                    let mut deepest = 0;
-                    for depth in &mut self.raw[from..from + length] {
-                        *depth += 1;
-                        deepest = deepest.max(*depth);
-                    }
-                    if !self.simulate_accumulation && deepest >= self.options.locus_accumulation_cap
-                    {
-                        self.accumulation_cap_reached = true;
+                    if self.simulate_accumulation {
+                        let from = self.window_offset + reference_offset - self.window_base;
+                        for depth in &mut self.raw[from..from + length] {
+                            *depth += 1;
+                        }
                     }
                     let lo = reference_offset.max(window_lo);
                     let hi = (reference_offset + length).min(window_hi);
@@ -1468,13 +1477,13 @@ impl WgsState {
         let lanes = &mut *self.quality_lanes;
         let (quads, rest) = qualities.as_chunks::<4>();
         for quad in quads {
-            lanes[0][usize::from(quad[0])] += u64::from(quad[0] >= LOWEST_COUNTED_QUALITY);
-            lanes[1][usize::from(quad[1])] += u64::from(quad[1] >= LOWEST_COUNTED_QUALITY);
-            lanes[2][usize::from(quad[2])] += u64::from(quad[2] >= LOWEST_COUNTED_QUALITY);
-            lanes[3][usize::from(quad[3])] += u64::from(quad[3] >= LOWEST_COUNTED_QUALITY);
+            lanes[0][usize::from(quad[0])] += 1;
+            lanes[1][usize::from(quad[1])] += 1;
+            lanes[2][usize::from(quad[2])] += 1;
+            lanes[3][usize::from(quad[3])] += 1;
         }
         for (lane, quality) in rest.iter().enumerate() {
-            lanes[lane][usize::from(*quality)] += u64::from(*quality >= LOWEST_COUNTED_QUALITY);
+            lanes[lane][usize::from(*quality)] += 1;
         }
         self.excluded_baseq += bases as u64 - u64::from(passed);
         self.excluded_capped += u64::from(passed - counted);

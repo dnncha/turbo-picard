@@ -29,9 +29,11 @@ Genome scale and competitors: `tools/colab_duel.sh launch <session> REF=<branch>
 
 ## Holes, ranked
 
-1. Riker `multi` accuracy is not compared field by field with Picard → map riker's per-tool files to Picard metrics in `tools/duel.py` (nightly, small).
-2. Duel competitor accuracy at 30x has no Picard reference in the duel itself → feed the 30x parity run's Picard outputs into `duel.py report` (nightly, small).
-3. No cold-cache timing on Colab (page cache cannot be dropped in the container) → measure cold runs on a host that allows `drop_caches` (manual, medium).
+1. No cold-cache timing on Colab (page cache cannot be dropped in the container) → measure cold runs on a host that allows `drop_caches` (manual, medium).
+
+Closed:
+- Riker `multi` accuracy is compared field by field against Picard across all bundle sub-tools in `tools/duel.py` (`accuracy_multi`).
+- External 30x Picard reference outputs can be fed into `tools/duel.py run` and `tools/duel.py report` via `--picard-ref` (with `--workdir` remapping and `.metrics` fallback).
 
 ## Escape log
 
