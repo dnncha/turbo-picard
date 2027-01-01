@@ -989,12 +989,17 @@ impl HsMetricsCollector {
             .iter()
             .rposition(|count| *count > 0)
             .unwrap_or(0);
-        let min_target_coverage = self
-            .targets
-            .iter()
-            .flat_map(|target| target.high_quality_depths.iter().copied())
-            .min()
-            .unwrap_or(0);
+        let min_target_coverage = if self.targets.iter().any(|target| {
+            target.high_quality_depths.is_empty() && target.span.end > target.span.start
+        }) {
+            0
+        } else {
+            self.targets
+                .iter()
+                .flat_map(|target| target.high_quality_depths.iter().copied())
+                .min()
+                .unwrap_or(0)
+        };
         let zero_coverage_targets = self
             .targets
             .iter()
@@ -1029,7 +1034,7 @@ impl HsMetricsCollector {
         } else {
             super::het_snp_sensitivity_from_histograms(
                 &unfiltered_histogram,
-                &self.baseq_histogram,
+                &self.baseq_histogram[..127],
                 self.config.sample_size,
             )
         };
@@ -1130,9 +1135,11 @@ impl HsMetricsCollector {
         output.push_str(
             "coverage_or_base_quality\thigh_quality_coverage_count\tunfiltered_baseq_count\n",
         );
-        for (coverage_or_quality, unfiltered) in
-            self.uncapped_baseq_histogram.iter().enumerate().take(127)
-        {
+        let histogram_len = high_quality_histogram
+            .len()
+            .max(self.uncapped_baseq_histogram.len())
+            .max(127);
+        for coverage_or_quality in 0..histogram_len {
             let _ = writeln!(
                 output,
                 "{}\t{}\t{}",
@@ -1141,7 +1148,10 @@ impl HsMetricsCollector {
                     .get(coverage_or_quality)
                     .copied()
                     .unwrap_or(0),
-                unfiltered
+                self.uncapped_baseq_histogram
+                    .get(coverage_or_quality)
+                    .copied()
+                    .unwrap_or(0),
             );
         }
         output
@@ -1252,8 +1262,12 @@ impl HsMetricsCollector {
             .unwrap_or(0) as usize;
         let mut histogram = vec![0_u64; max_depth.saturating_add(1)];
         for target in &self.targets {
-            for depth in &target.high_quality_depths {
-                histogram[*depth as usize] += 1;
+            if target.high_quality_depths.is_empty() {
+                histogram[0] += target.span.end.saturating_sub(target.span.start);
+            } else {
+                for depth in &target.high_quality_depths {
+                    histogram[*depth as usize] += 1;
+                }
             }
         }
         histogram
@@ -1262,9 +1276,16 @@ impl HsMetricsCollector {
     fn unfiltered_depth_histogram(&self) -> Vec<u64> {
         let mut histogram = vec![0_u64; self.config.coverage_cap as usize + 1];
         for target in &self.targets {
-            for depth in &target.unfiltered_depths {
-                histogram[(*depth).min(self.config.coverage_cap) as usize] += 1;
+            if target.unfiltered_depths.is_empty() {
+                histogram[0] += target.span.end.saturating_sub(target.span.start);
+            } else {
+                for depth in &target.unfiltered_depths {
+                    histogram[(*depth).min(self.config.coverage_cap) as usize] += 1;
+                }
             }
+        }
+        if self.config.coverage_cap > 0 && histogram.last() == Some(&0) {
+            histogram.pop();
         }
         histogram
     }
@@ -1430,6 +1451,12 @@ fn normalize_intervals(
             && span.start < previous.end
         {
             previous.end = previous.end.max(span.end);
+            if !span.name.is_empty() {
+                if !previous.name.is_empty() {
+                    previous.name.push('|');
+                }
+                previous.name.push_str(&span.name);
+            }
         } else {
             normalized.push(span);
         }
@@ -1559,7 +1586,7 @@ fn histogram_value_at_rank(histogram: &[u64], rank: u64) -> usize {
 }
 
 fn estimate_library_size(read_pairs: u64, unique_read_pairs: u64) -> Option<u64> {
-    if read_pairs == 0 || unique_read_pairs >= read_pairs {
+    if read_pairs == 0 || unique_read_pairs == 0 || unique_read_pairs >= read_pairs {
         return None;
     }
     let mut lower = 1.0;

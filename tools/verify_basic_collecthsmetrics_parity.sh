@@ -126,6 +126,36 @@ run_case() {
 run_case true
 run_case false
 
+run_turbo \
+  CollectHsMetrics \
+  "I=$workdir/input.sam" \
+  "O=$workdir/turbo-het.txt" \
+  "BAIT=$workdir/targets.interval_list" \
+  "TARGET=$workdir/targets.interval_list" \
+  "R=$workdir/reference.fa" \
+  BAIT_SET_NAME=fixture \
+  MINIMUM_MAPPING_QUALITY=20 \
+  MINIMUM_BASE_QUALITY=20 \
+  NEAR_DISTANCE=0 \
+  SAMPLE_SIZE=1000 \
+  VALIDATION_STRINGENCY=SILENT \
+  QUIET=true
+
+run_picard \
+  CollectHsMetrics \
+  "I=$workdir/input.sam" \
+  "O=$workdir/picard-het.txt" \
+  "BAIT_INTERVALS=$workdir/targets.interval_list" \
+  "TARGET_INTERVALS=$workdir/targets.interval_list" \
+  "R=$workdir/reference.fa" \
+  BAIT_SET_NAME=fixture \
+  MINIMUM_MAPPING_QUALITY=20 \
+  MINIMUM_BASE_QUALITY=20 \
+  NEAR_DISTANCE=0 \
+  SAMPLE_SIZE=1000 \
+  VALIDATION_STRINGENCY=SILENT \
+  QUIET=true
+
 python3 - "$workdir" <<'PY'
 from pathlib import Path
 import sys
@@ -147,6 +177,14 @@ def tables(path: Path):
         raise SystemExit(f"no HsMetrics table in {path}")
     return metrics, histogram
 
+
+turbo_het, _ = tables(workdir / "turbo-het.txt")
+picard_het, _ = tables(workdir / "picard-het.txt")
+for key in ("HET_SNP_SENSITIVITY", "HET_SNP_Q"):
+    if turbo_het.get(key) != picard_het.get(key):
+        raise SystemExit(
+            f"CollectHsMetrics SAMPLE_SIZE=1000 {key} differs: turbo={turbo_het.get(key)} picard={picard_het.get(key)}"
+        )
 
 for clip in ("true", "false"):
     turbo, turbo_histogram = tables(workdir / f"turbo-{clip}.txt")

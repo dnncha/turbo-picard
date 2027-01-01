@@ -62,10 +62,9 @@ THEOREMS: list[tuple[str, str, str]] = [
         """
         (declare-const r1 Int) (declare-const p1 Int) (declare-const rev1 Int)
         (declare-const r2 Int) (declare-const p2 Int) (declare-const rev2 Int)
-        (assert (or (not (= r1 r2)) (not (= p1 p2))))
         (assert (and (<= 0 rev1) (<= rev1 1) (<= 0 rev2) (<= rev2 1)))
-        (define-fun le12 () Bool (or (< r1 r2) (and (= r1 r2) (<= p1 p2))))
-        (define-fun le21 () Bool (or (< r2 r1) (and (= r2 r1) (<= p2 p1))))
+        (define-fun le12 () Bool (or (< r1 r2) (and (= r1 r2) (< p1 p2)) (and (= r1 r2) (= p1 p2) (or (= rev1 0) (= rev2 1)))))
+        (define-fun le21 () Bool (or (< r2 r1) (and (= r2 r1) (< p2 p1)) (and (= r2 r1) (= p2 p1) (or (= rev2 0) (= rev1 1)))))
         (define-fun lrA () Int (ite le12 r1 r2))
         (define-fun lpA () Int (ite le12 p1 p2))
         (define-fun rrA () Int (ite le12 r2 r1))

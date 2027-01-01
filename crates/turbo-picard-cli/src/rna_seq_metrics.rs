@@ -628,14 +628,23 @@ impl LevelDistributor {
                 UnitAccumulator::new(Some(owned_key.clone()), None, None, self.has_ribo)
             }
             AccumulationLevel::Library => UnitAccumulator::new(
-                Some(owned_key.clone()),
+                Some(
+                    rg.and_then(|info| info.sample.clone())
+                        .unwrap_or_else(|| owned_key.clone()),
+                ),
                 Some(owned_key.clone()),
                 None,
                 self.has_ribo,
             ),
             AccumulationLevel::ReadGroup => UnitAccumulator::new(
-                Some(owned_key.clone()),
-                Some(owned_key.clone()),
+                Some(
+                    rg.and_then(|info| info.sample.clone())
+                        .unwrap_or_else(|| owned_key.clone()),
+                ),
+                Some(
+                    rg.and_then(|info| info.library.clone())
+                        .unwrap_or_else(|| owned_key.clone()),
+                ),
                 Some(owned_key.clone()),
                 self.has_ribo,
             ),
@@ -1198,7 +1207,7 @@ fn classify_record(
             if abs_tlen > 0 {
                 Some((frag_start, frag_start + abs_tlen - 1))
             } else {
-                None
+                Some((aln_start, aln_end))
             }
         } else {
             None
@@ -1652,6 +1661,17 @@ fn load_ref_flat(path: &str) -> Result<GeneAnnotation, CommandError> {
 }
 
 fn load_ribosomal_intervals(path: &str) -> Result<RibosomalIntervals, CommandError> {
+    let path_ref = Path::new(path);
+    let is_bed = path_ref
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("bed"))
+        || (path_ref
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("gz"))
+            && path_ref
+                .file_stem()
+                .and_then(|stem| Path::new(stem).extension())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("bed")));
     let reader = open_maybe_gz(path)?;
     let mut intervals = RibosomalIntervals::default();
     for (line_idx, line_res) in reader.lines().enumerate() {
@@ -1669,9 +1689,10 @@ fn load_ribosomal_intervals(path: &str) -> Result<RibosomalIntervals, CommandErr
             .into());
         }
         let contig = cols[0].to_string();
-        let start = cols[1]
+        let raw_start = cols[1]
             .parse::<i64>()
             .map_err(|_| format!("invalid interval start on line {}", line_idx + 1))?;
+        let start = if is_bed { raw_start + 1 } else { raw_start };
         let end = cols[2]
             .parse::<i64>()
             .map_err(|_| format!("invalid interval end on line {}", line_idx + 1))?;

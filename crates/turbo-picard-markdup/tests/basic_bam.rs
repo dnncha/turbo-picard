@@ -42,6 +42,12 @@ fn marks_duplicate_records_in_bam() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: Some(scratch.display().to_string()),
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -84,6 +90,12 @@ fn marks_duplicate_pairs_and_reports_paired_metrics() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -139,6 +151,12 @@ fn mate_unmapped_aligned_reads_are_unpaired_duplicate_candidates() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -184,6 +202,12 @@ fn keeps_highest_quality_duplicate_representative() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -225,6 +249,12 @@ fn groups_duplicates_by_unclipped_five_prime_position() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -266,6 +296,12 @@ fn excludes_secondary_alignments_from_duplicate_testing() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -310,6 +346,12 @@ fn chooses_duplicate_representative_per_pair_not_per_mate() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -352,6 +394,12 @@ fn tied_pair_scores_break_on_tile_x_y_like_picard() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -399,6 +447,12 @@ fn duplicate_scoring_ignores_bases_below_q15() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -439,6 +493,12 @@ fn paired_records_without_an_eligible_mate_are_not_marked_as_singleton_duplicate
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -484,6 +544,12 @@ fn creates_bam_index_when_requested() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -524,6 +590,12 @@ fn creates_md5_sidecar_when_requested() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -566,6 +638,12 @@ fn adds_picard_program_group_header_and_read_tags_by_default() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -612,6 +690,12 @@ fn tags_library_duplicates_when_tagging_policy_is_all() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -653,6 +737,12 @@ fn tags_duplicate_set_members_when_requested() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -707,6 +797,12 @@ fn separates_duplicate_groups_by_barcode_tag() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: Some(scratch.display().to_string()),
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -751,6 +847,12 @@ fn separates_duplicate_groups_by_read_one_and_read_two_barcode_tags() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: Some(scratch.display().to_string()),
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -844,6 +946,12 @@ fn respects_mate_specific_barcode_tags() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: Some(scratch.display().to_string()),
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -885,6 +993,12 @@ fn tags_optical_duplicate_pairs_and_reports_metrics() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -932,6 +1046,12 @@ fn bounded_optical_plan_accepts_custom_read_name_regex() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("custom optical regex succeeds");
@@ -978,6 +1098,12 @@ fn removes_only_optical_duplicates_when_requested() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -1024,6 +1150,12 @@ fn removes_duplicate_pairs_when_requested() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -1065,6 +1197,12 @@ fn clears_existing_duplicate_type_tags_when_requested() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -1105,6 +1243,12 @@ fn preserves_existing_duplicate_type_tags_when_clear_dt_is_false() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -1147,6 +1291,12 @@ fn marks_duplicate_pairs_across_multiple_bam_inputs() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -1249,6 +1399,12 @@ fn uses_bounded_plan_for_globally_ordered_multiple_bam_inputs() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: Some(scratch.display().to_string()),
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("bounded multi-input duplicate marking succeeds");
@@ -1297,6 +1453,12 @@ fn keeps_duplicate_positions_separate_by_library() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -1340,6 +1502,12 @@ fn copies_single_bam_when_no_duplicates_and_no_rewrite_options_are_requested() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -1388,6 +1556,12 @@ fn preserves_libraries_from_later_bam_inputs() {
         compression_level: None,
         reference_sequence: None,
         tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     };
 
     turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
@@ -1641,4 +1815,181 @@ mod fixtures {
             })
             .collect()
     }
+}
+
+#[test]
+fn qcfail_read_loses_to_passing_read_and_program_record_id_null_and_comments_work() {
+    let tempdir = tempfile::tempdir().expect("tempdir exists");
+    let input = tempdir.path().join("qcfail.bam");
+    let output = tempdir.path().join("output.bam");
+    let metrics = tempdir.path().join("metrics.txt");
+    let mut writer = duplicate_fixture_writer(&input);
+    write_mapped_pair_record(
+        &mut writer,
+        &PairRecordFixture {
+            qname: b"qcfail_hi",
+            flag: 0x200,
+            pos: 10,
+            mate_pos: -1,
+            insert_size: 0,
+            seq: b"AAAAAAAAAA",
+            qual: b"IIIIIIIIII",
+            tags: &[],
+        },
+    );
+    write_mapped_pair_record(
+        &mut writer,
+        &PairRecordFixture {
+            qname: b"pass_lo",
+            flag: 0,
+            pos: 10,
+            mate_pos: -1,
+            insert_size: 0,
+            seq: b"AAAAAAAAAA",
+            qual: b"0000000000",
+            tags: &[],
+        },
+    );
+    drop(writer);
+
+    let config = MarkDuplicatesConfig {
+        input: input.display().to_string(),
+        inputs: vec![input.display().to_string()],
+        output: output.display().to_string(),
+        metrics_file: metrics.display().to_string(),
+        remove_duplicates: false,
+        remove_sequencing_duplicates: false,
+        assume_sorted: true,
+        assume_sort_order: None,
+        validation_stringency: Some("SILENT".to_string()),
+        quiet: true,
+        create_index: false,
+        create_md5_file: false,
+        add_pg_tag_to_reads: true,
+        tag_duplicate_set_members: false,
+        duplicate_scoring_strategy: None,
+        read_name_regex: Some("null".to_string()),
+        tagging_policy: None,
+        barcode_tag: None,
+        read_one_barcode_tag: None,
+        read_two_barcode_tag: None,
+        clear_dt: true,
+        optical_duplicate_pixel_distance: None,
+        compression_level: None,
+        reference_sequence: None,
+        tmp_dir: None,
+        program_record_id: None,
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: vec!["audit-comment".to_string()],
+        max_records_in_ram: None,
+    };
+
+    turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
+
+    assert_eq!(read_flags(&output), vec![0x200 | 0x400, 0]);
+    let header = header_text(&output);
+    assert!(!header.contains("@PG\t"));
+    assert!(header.contains("@CO\taudit-comment\n"));
+}
+
+#[test]
+fn same_position_opposite_strand_pairs_are_order_invariant() {
+    let tempdir = tempfile::tempdir().expect("tempdir exists");
+    let input = tempdir.path().join("samepos.bam");
+    let output = tempdir.path().join("output.bam");
+    let metrics = tempdir.path().join("metrics.txt");
+    let mut writer = duplicate_fixture_writer(&input);
+    write_mapped_pair_record(
+        &mut writer,
+        &PairRecordFixture {
+            qname: b"pair_a",
+            flag: 99,
+            pos: 100,
+            mate_pos: 91,
+            insert_size: 10,
+            seq: b"AAAAAAAAAA",
+            qual: b"IIIIIIIIII",
+            tags: &[],
+        },
+    );
+    write_mapped_pair_record(
+        &mut writer,
+        &PairRecordFixture {
+            qname: b"pair_a",
+            flag: 147,
+            pos: 91,
+            mate_pos: 100,
+            insert_size: -10,
+            seq: b"TTTTTTTTTT",
+            qual: b"IIIIIIIIII",
+            tags: &[],
+        },
+    );
+    write_mapped_pair_record(
+        &mut writer,
+        &PairRecordFixture {
+            qname: b"pair_b",
+            flag: 147,
+            pos: 91,
+            mate_pos: 100,
+            insert_size: -10,
+            seq: b"TTTTTTTTTT",
+            qual: b"GGGGGGGGGG",
+            tags: &[],
+        },
+    );
+    write_mapped_pair_record(
+        &mut writer,
+        &PairRecordFixture {
+            qname: b"pair_b",
+            flag: 99,
+            pos: 100,
+            mate_pos: 91,
+            insert_size: 10,
+            seq: b"AAAAAAAAAA",
+            qual: b"GGGGGGGGGG",
+            tags: &[],
+        },
+    );
+    drop(writer);
+
+    let config = MarkDuplicatesConfig {
+        input: input.display().to_string(),
+        inputs: vec![input.display().to_string()],
+        output: output.display().to_string(),
+        metrics_file: metrics.display().to_string(),
+        remove_duplicates: false,
+        remove_sequencing_duplicates: false,
+        assume_sorted: true,
+        assume_sort_order: None,
+        validation_stringency: Some("SILENT".to_string()),
+        quiet: true,
+        create_index: false,
+        create_md5_file: false,
+        add_pg_tag_to_reads: false,
+        tag_duplicate_set_members: true,
+        duplicate_scoring_strategy: None,
+        read_name_regex: Some("null".to_string()),
+        tagging_policy: None,
+        barcode_tag: None,
+        read_one_barcode_tag: None,
+        read_two_barcode_tag: None,
+        clear_dt: true,
+        optical_duplicate_pixel_distance: None,
+        compression_level: None,
+        reference_sequence: None,
+        tmp_dir: None,
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
+    };
+
+    turbo_picard_markdup::run(&config).expect("BAM duplicate marking succeeds");
+
+    assert_eq!(read_flags(&output), vec![99, 147, 1171, 1123]);
 }

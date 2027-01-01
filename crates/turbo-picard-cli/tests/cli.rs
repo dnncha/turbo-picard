@@ -2577,7 +2577,7 @@ fn fastqtosam_accepts_solexa_quality_format() {
     assert!(
         fs::read_to_string(&output)
             .expect("solexa output exists")
-            .contains("read1\t4\t*\t0\t0\t*\t*\t0\t0\tACGT\t\"$+5\tRG:Z:A\n")
+            .contains("read1\t4\t*\t0\t0\t*\t*\t0\t0\tACGT\t!$+5\tRG:Z:A\n")
     );
 }
 
@@ -9548,4 +9548,214 @@ mod support {
             .map(|line| line.split('\t').next().expect("record has qname"))
             .collect()
     }
+}
+
+#[test]
+fn liftovervcf_non_identity_chain_and_reject_preserve_metadata_and_source_contigs() {
+    let dir = tempfile::tempdir().expect("tempdir exists");
+    let src_vcf = dir.path().join("in.vcf");
+    let chain = dir.path().join("shift.chain");
+    let target_fa = dir.path().join("target.fa");
+    let target_dict = dir.path().join("target.dict");
+    let out_vcf = dir.path().join("out.vcf");
+    let rej_vcf = dir.path().join("rej.vcf");
+
+    fs::write(
+        &target_fa,
+        ">chr2\nNNNNNNNNNNNNNNNNNNNNACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGT\n",
+    )
+    .expect("target fasta written");
+    fs::write(&target_dict, "@HD\tVN:1.6\n@SQ\tSN:chr2\tLN:80\n").expect("target dict written");
+    fs::write(
+        &chain,
+        "chain 1000 chr1 50 + 0 50 chr2 80 + 20 70 1\n50\n\n",
+    )
+    .expect("chain written");
+    fs::write(
+        &src_vcf,
+        "##fileformat=VCFv4.2\n##contig=<ID=chr1,length=50>\n##FILTER=<ID=LowQual,Description=\"Low\">\n##INFO=<ID=DP,Number=1,Type=Integer,Description=\"Depth\">\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\nchr1\t1\t.\tA\tG\t50\tPASS\tDP=10\nchr3\t5\t.\tC\tT\t20\tLowQual\tDP=5\n",
+    )
+    .expect("source vcf written");
+
+    Command::cargo_bin("picard")
+        .expect("binary exists")
+        .args([
+            "LiftoverVcf",
+            &format!("I={}", src_vcf.display()),
+            &format!("O={}", out_vcf.display()),
+            &format!("CHAIN={}", chain.display()),
+            &format!("REJECT={}", rej_vcf.display()),
+            &format!("R={}", target_fa.display()),
+            "QUIET=true",
+        ])
+        .assert()
+        .success();
+
+    let lifted = fs::read_to_string(&out_vcf).expect("lifted vcf exists");
+    assert!(lifted.contains("chr2\t21\t.\tA\tG\t50\tPASS\t"), "{lifted}");
+    let rejected = fs::read_to_string(&rej_vcf).expect("reject vcf exists");
+    assert!(
+        rejected.contains("##contig=<ID=chr1,length=50>"),
+        "{rejected}"
+    );
+    assert!(
+        rejected.contains("chr3\t5\t.\tC\tT\t20\tLowQual;NoTarget\tDP=5"),
+        "{rejected}"
+    );
+}
+
+#[test]
+fn fastqtosam_sorts_queryname_and_mergesamfiles_merges_pg_co_and_placed_unmapped() {
+    let dir = tempfile::tempdir().expect("tempdir exists");
+    let fq = dir.path().join("unsorted.fq");
+    let fq_sam = dir.path().join("sorted.sam");
+    fs::write(
+        &fq,
+        "@z_read\nACGT\n+\n####\n@a_read\nTGCA\n+\n####\n@m_read\nGGCC\n+\n####\n",
+    )
+    .expect("fastq written");
+    Command::cargo_bin("picard")
+        .expect("binary exists")
+        .args([
+            "FastqToSam",
+            &format!("F1={}", fq.display()),
+            &format!("O={}", fq_sam.display()),
+            "SM=S1",
+            "QUIET=true",
+        ])
+        .assert()
+        .success();
+    let fq_text = fs::read_to_string(&fq_sam).expect("fq_sam exists");
+    assert_eq!(record_names(&fq_text), vec!["a_read", "m_read", "z_read"]);
+
+    let s1 = dir.path().join("in1.sam");
+    let s2 = dir.path().join("in2.sam");
+    let iv = dir.path().join("iv.interval_list");
+    let merged = dir.path().join("merged.sam");
+    fs::write(
+        &s1,
+        "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:1000\n@PG\tID:progA\tPN:ToolA\n@CO\tcomment_1\np1\t73\tchr1\t50\t60\t10M\t=\t50\t0\tACGTACGTAC\tIIIIIIIIII\tPG:Z:progA\np1\t133\tchr1\t50\t0\t*\t=\t50\t0\tACGTACGTAC\tIIIIIIIIII\tPG:Z:progA\n",
+    )
+    .expect("s1 written");
+    fs::write(
+        &s2,
+        "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:1000\n@PG\tID:progA\tPN:ToolB\n@PG\tID:progB\tPN:ToolB2\n@CO\tcomment_2\nr2\t0\tchr1\t55\t60\t4M\t*\t0\t0\tACGT\tIIII\tPG:Z:progA\n",
+    )
+    .expect("s2 written");
+    fs::write(
+        &iv,
+        "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:1000\nchr1\t45\t65\t+\tt1\n",
+    )
+    .expect("iv written");
+    Command::cargo_bin("picard")
+        .expect("binary exists")
+        .args([
+            "MergeSamFiles",
+            &format!("I={}", s1.display()),
+            &format!("I={}", s2.display()),
+            &format!("O={}", merged.display()),
+            &format!("INTERVALS={}", iv.display()),
+            "QUIET=true",
+        ])
+        .assert()
+        .success();
+    let merged_text = fs::read_to_string(&merged).expect("merged exists");
+    assert!(
+        merged_text.contains("@PG\tID:progA.1\tPN:ToolB"),
+        "{merged_text}"
+    );
+    assert!(
+        merged_text.contains("@PG\tID:progB\tPN:ToolB2"),
+        "{merged_text}"
+    );
+    assert!(merged_text.contains("@CO\tcomment_2"), "{merged_text}");
+    assert!(merged_text.contains("p1\t133\tchr1\t50\t"), "{merged_text}");
+    assert!(
+        merged_text.contains("r2\t0\tchr1\t55\t") && merged_text.contains("PG:Z:progA.1"),
+        "{merged_text}"
+    );
+}
+
+#[test]
+fn accuracy_fixes_for_bed_alignment_insert_cycle_and_validatesam() {
+    let dir = tempfile::tempdir().expect("tempdir exists");
+    let bed = dir.path().join("in.bed");
+    let dict = dir.path().join("ref.dict");
+    let iv_out = dir.path().join("out.interval_list");
+    fs::write(&dict, "@HD\tVN:1.6\n@SQ\tSN:chr1\tLN:1000\n").expect("dict written");
+    fs::write(&bed, "chr1\t10\t20\ta\nchr1\t15\t30\tb\n").expect("bed written");
+    Command::cargo_bin("picard")
+        .expect("binary exists")
+        .args([
+            "BedToIntervalList",
+            &format!("I={}", bed.display()),
+            &format!("SD={}", dict.display()),
+            &format!("O={}", iv_out.display()),
+            "UNIQUE=true",
+            "QUIET=true",
+        ])
+        .assert()
+        .success();
+    let iv_text = fs::read_to_string(&iv_out).expect("iv_out exists");
+    assert!(iv_text.contains("chr1\t11\t30\t+\ta|b"), "{iv_text}");
+
+    let sam = dir.path().join("metrics.sam");
+    let aln_out = dir.path().join("aln.txt");
+    let ins_out = dir.path().join("ins.txt");
+    let cyc_out = dir.path().join("cyc.txt");
+    fs::write(
+        &sam,
+        "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:1000\n@RG\tID:rg1\tSM:s1\tPL:ILLUMINA\nr1\t99\tchr1\t10\t60\t3M2S5H\t=\t10\t10\tACGTG\tIIIII\tRG:Z:rg1\nr1\t147\tchr1\t10\t60\t3M\t=\t10\t-10\tACG\tIII\tRG:Z:rg1\nr2\t99\tchr1\t50\t60\t4M\t=\t48\t8\tACGT\tIIII\tRG:Z:rg1\nr2\t147\tchr1\t48\t60\t6M\t=\t50\t-8\tACGTAC\tIIIIII\tRG:Z:rg1\n",
+    )
+    .expect("sam written");
+
+    Command::cargo_bin("picard")
+        .expect("binary exists")
+        .args([
+            "CollectAlignmentSummaryMetrics",
+            &format!("I={}", sam.display()),
+            &format!("O={}", aln_out.display()),
+            "QUIET=true",
+        ])
+        .assert()
+        .success();
+    let aln_text = fs::read_to_string(&aln_out).expect("aln exists");
+    let first_row = aln_text
+        .lines()
+        .find(|line| line.starts_with("FIRST_OF_PAIR\t"))
+        .expect("FIRST_OF_PAIR row");
+    assert!(
+        first_row.contains("\t4.5\t") && first_row.contains("\t0.5\t"),
+        "{first_row}"
+    );
+
+    Command::cargo_bin("picard")
+        .expect("binary exists")
+        .args([
+            "CollectInsertSizeMetrics",
+            &format!("I={}", sam.display()),
+            &format!("O={}", ins_out.display()),
+            &format!("H={}", dir.path().join("ins.pdf").display()),
+            "QUIET=true",
+        ])
+        .assert()
+        .success();
+    let ins_text = fs::read_to_string(&ins_out).expect("ins exists");
+    assert!(ins_text.contains("\tFR\t"), "{ins_text}");
+    assert!(!ins_text.contains("\tRF\t"), "{ins_text}");
+
+    Command::cargo_bin("picard")
+        .expect("binary exists")
+        .args([
+            "CollectBaseDistributionByCycle",
+            &format!("I={}", sam.display()),
+            &format!("O={}", cyc_out.display()),
+            &format!("CHART={}", dir.path().join("cyc.pdf").display()),
+            "QUIET=true",
+        ])
+        .assert()
+        .success();
+    let cyc_text = fs::read_to_string(&cyc_out).expect("cyc exists");
+    assert!(cyc_text.contains("6\t"), "{cyc_text}");
+    assert!(cyc_text.contains("11\t"), "{cyc_text}");
 }

@@ -225,10 +225,13 @@ pub(crate) fn run_verify_report(
         }
     }
 
+    let allow_validation_exit = command == "ValidateSamFile";
     let native = native_command()?;
     let turbo = run_captured(native, &turbo_args, cwd, "turbo-picard", stdout_only)?;
     report["turbo"] = turbo.summary();
-    if turbo.exit_code != 0 {
+    let turbo_ok =
+        turbo.exit_code == 0 || (allow_validation_exit && (1..=3).contains(&turbo.exit_code));
+    if !turbo_ok {
         report["verdict"] = json!("turbo_failed");
         report["picard"] = json!({"skipped": true});
         return Ok((report, true));
@@ -237,8 +240,19 @@ pub(crate) fn run_verify_report(
     let java = reference_command(&parts)?;
     let picard = run_captured(java, &picard_args, cwd, "upstream Picard", stdout_only)?;
     report["picard"] = picard.summary();
-    if picard.exit_code != 0 {
+    let picard_ok =
+        picard.exit_code == 0 || (allow_validation_exit && (1..=3).contains(&picard.exit_code));
+    if !picard_ok {
         report["verdict"] = json!("picard_failed");
+        return Ok((report, true));
+    }
+    if allow_validation_exit && turbo.exit_code != picard.exit_code {
+        report["verdict"] = json!("mismatch");
+        report["reason"] = json!("exit_code_mismatch");
+        report["error"] = json!(format!(
+            "ValidateSamFile exit code differed: turbo-picard={}, Picard={}",
+            turbo.exit_code, picard.exit_code
+        ));
         return Ok((report, true));
     }
 

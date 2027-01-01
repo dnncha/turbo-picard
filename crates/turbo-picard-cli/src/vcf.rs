@@ -27,6 +27,7 @@ pub(crate) fn run_updatevcfsequencedictionary(args: &[String]) -> Result<(), Com
 
     let dictionary_text = fs::read_to_string(dictionary_path).map_err(|error| error.to_string())?;
     let contig_lines = vcf_contig_lines_from_dictionary(&dictionary_text)?;
+    let contig_order = dictionary_contig_order(&dictionary_text);
     let mut input_reader = open_text_or_gzip_reader(&input)?;
     let mut output_writer = VcfOutput::create(&output, create_index)?;
     let mut line = String::new();
@@ -60,6 +61,12 @@ pub(crate) fn run_updatevcfsequencedictionary(args: &[String]) -> Result<(), Com
             output_writer.write_header(line)?;
             output_writer.write_header("\n")?;
         } else if !line.trim().is_empty() {
+            let chrom = line.split('\t').next().unwrap_or_default();
+            if !contig_order.contains_key(chrom) {
+                return Err(
+                    format!("VCF contig {chrom} is not present in sequence dictionary").into(),
+                );
+            }
             output_writer.write_record(line.as_bytes())?;
         }
     }
@@ -131,7 +138,7 @@ pub(crate) fn run_liftovervcf(args: &[String]) -> Result<(), CommandError> {
     });
 
     let output_text = liftover_output_vcf_text(&document, &contig_lines, &reference_line, &lifted);
-    let reject_text = liftover_reject_vcf_text(&document, &contig_lines, &rejected);
+    let reject_text = liftover_reject_vcf_text(&document, &rejected);
     write_text_or_gzip(&output, &output_text)?;
     if create_index && has_extension(&output, "vcf") {
         write_vcf_idx_sidecar(&output, &output_text)?;
@@ -760,28 +767,28 @@ fn read_simple_chain_mappings(path: &str) -> Result<Vec<ChainMapping>, CommandEr
                 "unsupported LiftoverVcf malformed chain header",
             ));
         }
-        let target_contig = fields[1].to_string();
-        let target_size = fields[2]
-            .parse::<u64>()
-            .map_err(|_| unsupported("unsupported LiftoverVcf malformed target size"))?;
-        let target_strand = fields[3];
-        let target_start = fields[4]
-            .parse::<u64>()
-            .map_err(|_| unsupported("unsupported LiftoverVcf malformed target start"))?;
-        let target_end = fields[5]
-            .parse::<u64>()
-            .map_err(|_| unsupported("unsupported LiftoverVcf malformed target end"))?;
-        let source_contig = fields[6].to_string();
-        let source_size = fields[7]
+        let source_contig = fields[1].to_string();
+        let source_size = fields[2]
             .parse::<u64>()
             .map_err(|_| unsupported("unsupported LiftoverVcf malformed source size"))?;
-        let source_strand = fields[8];
-        let source_start = fields[9]
+        let source_strand = fields[3];
+        let source_start = fields[4]
             .parse::<u64>()
             .map_err(|_| unsupported("unsupported LiftoverVcf malformed source start"))?;
-        let source_end = fields[10]
+        let source_end = fields[5]
             .parse::<u64>()
             .map_err(|_| unsupported("unsupported LiftoverVcf malformed source end"))?;
+        let target_contig = fields[6].to_string();
+        let target_size = fields[7]
+            .parse::<u64>()
+            .map_err(|_| unsupported("unsupported LiftoverVcf malformed target size"))?;
+        let target_strand = fields[8];
+        let target_start = fields[9]
+            .parse::<u64>()
+            .map_err(|_| unsupported("unsupported LiftoverVcf malformed target start"))?;
+        let target_end = fields[10]
+            .parse::<u64>()
+            .map_err(|_| unsupported("unsupported LiftoverVcf malformed target end"))?;
         if target_strand != "+" || source_strand != "+" {
             return Err(unsupported("unsupported LiftoverVcf reverse-strand chain"));
         }
@@ -866,9 +873,12 @@ fn liftover_identity_vcf_text(
         else {
             return Ok(None);
         };
-        let ref_allele = vcf_ref_field_for_liftover(&record.line)?;
+        let (ref_allele, alt_allele) = vcf_ref_alt_fields_for_liftover(&record.line)?;
         if ref_allele == "."
             || ref_allele
+                .chars()
+                .any(|base| matches!(base, '<' | '>' | '[' | ']'))
+            || alt_allele
                 .chars()
                 .any(|base| matches!(base, '<' | '>' | '[' | ']'))
         {
@@ -897,11 +907,11 @@ fn liftover_identity_vcf_text(
 
     Ok(Some((
         liftover_output_vcf_text(document, contig_lines, reference_line, &document.records),
-        liftover_reject_vcf_text(document, contig_lines, &[]),
+        liftover_reject_vcf_text(document, &[]),
     )))
 }
 
-fn vcf_ref_field_for_liftover(line: &str) -> Result<&str, String> {
+fn vcf_ref_alt_fields_for_liftover(line: &str) -> Result<(&str, &str), String> {
     let mut fields = line.split('\t');
     for _ in 0..3 {
         fields
@@ -911,12 +921,15 @@ fn vcf_ref_field_for_liftover(line: &str) -> Result<&str, String> {
     let ref_allele = fields
         .next()
         .ok_or_else(|| "malformed VCF record for LiftoverVcf".to_string())?;
-    for _ in 4..8 {
+    let alt_allele = fields
+        .next()
+        .ok_or_else(|| "malformed VCF record for LiftoverVcf".to_string())?;
+    for _ in 5..8 {
         fields
             .next()
             .ok_or_else(|| "malformed VCF record for LiftoverVcf".to_string())?;
     }
-    Ok(ref_allele)
+    Ok((ref_allele, alt_allele))
 }
 
 fn liftover_vcf_record(
@@ -929,16 +942,22 @@ fn liftover_vcf_record(
         return Err("malformed VCF record for LiftoverVcf".into());
     }
     let ref_allele = fields[3];
+    let alt_allele = fields[4];
     if ref_allele == "."
         || ref_allele
             .chars()
             .any(|base| matches!(base, '<' | '>' | '[' | ']'))
+        || alt_allele
+            .chars()
+            .any(|base| matches!(base, '<' | '>' | '[' | ']'))
     {
         return Err(unsupported(
-            "unsupported LiftoverVcf symbolic or missing REF allele",
+            "unsupported LiftoverVcf symbolic or missing allele",
         ));
     }
-    let source_start = record.position - 1;
+    let Some(source_start) = record.position.checked_sub(1) else {
+        return Err("malformed VCF record for LiftoverVcf: POS must be >= 1".into());
+    };
     let source_end = source_start + ref_allele.len() as u64;
     let Some(mapping) = mappings.iter().find(|mapping| {
         mapping.source_contig == record.contig
@@ -1005,8 +1024,20 @@ fn reject_liftover_record(record: &VcfRecord, filter: &str, info: &str) -> VcfRe
         .map(ToString::to_string)
         .collect::<Vec<_>>();
     if fields.len() >= 8 {
-        fields[6] = filter.to_string();
-        fields[7] = info.to_string();
+        if fields[6].is_empty() || fields[6] == "." || fields[6] == "PASS" {
+            fields[6] = filter.to_string();
+        } else if !fields[6].split(';').any(|entry| entry == filter) {
+            fields[6].push(';');
+            fields[6].push_str(filter);
+        }
+        if info != "." && !info.is_empty() {
+            if fields[7].is_empty() || fields[7] == "." {
+                fields[7] = info.to_string();
+            } else {
+                fields[7].push(';');
+                fields[7].push_str(info);
+            }
+        }
     }
     VcfRecord {
         line: fields.join("\t"),
@@ -1053,15 +1084,10 @@ fn liftover_output_vcf_text(
     text
 }
 
-fn liftover_reject_vcf_text(
-    document: &VcfDocument,
-    contig_lines: &[String],
-    records: &[VcfRecord],
-) -> String {
+fn liftover_reject_vcf_text(document: &VcfDocument, records: &[VcfRecord]) -> String {
     let mut text = String::new();
     for line in &document.meta_lines {
-        if line.starts_with("##contig=<")
-            || line.starts_with("##FILTER=<ID=CannotLiftOver,")
+        if line.starts_with("##FILTER=<ID=CannotLiftOver,")
             || line.starts_with("##FILTER=<ID=IndelStraddlesMultipleIntervals,")
             || line.starts_with("##FILTER=<ID=MismatchedRefAllele,")
             || line.starts_with("##FILTER=<ID=NoTarget,")
@@ -1080,10 +1106,6 @@ fn liftover_reject_vcf_text(
             text.push_str("##INFO=<ID=AttemptedAlleles,Number=1,Type=String,Description=\"The alleles of the variant in the TARGET prior to failing due to reference allele mismatching to the target reference.\">\n");
             text.push_str("##INFO=<ID=AttemptedLocus,Number=1,Type=String,Description=\"The locus of the variant in the TARGET prior to failing due to reference allele mismatching to the target reference.\">\n");
         }
-    }
-    for line in contig_lines {
-        text.push_str(line);
-        text.push('\n');
     }
     text.push_str(&document.column_header);
     text.push('\n');

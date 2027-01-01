@@ -30,6 +30,12 @@ fn config(dir: &Path) -> MarkDuplicatesConfig {
         compression_level: Some(1),
         reference_sequence: None,
         tmp_dir: Some(dir.join("scratch").display().to_string()),
+        program_record_id: Some("MarkDuplicates".into()),
+        program_group_name: None,
+        program_group_version: None,
+        program_group_command_line: None,
+        comments: Vec::new(),
+        max_records_in_ram: None,
     }
 }
 

@@ -73,10 +73,12 @@ pub struct ParsedPicardArg {
 
 const BOOLEAN_OPTIONS: &[&str] = &[
     "ADD_MATE_CIGAR",
+    "ADD_OUTPUT_SAM_PROGRAM_RECORD",
     "ADD_PG_TAG_TO_READS",
     "ALIGNED_READS_ONLY",
     "ALLOW_AND_IGNORE_EMPTY_LINES",
     "ALLOW_EMPTY_FASTQ",
+    "ALLOW_MISSING_FIELDS_IN_HEADER",
     "ALSO_IGNORE_DUPLICATES",
     "ASSUME_SORTED",
     "CLEAR_DT",
@@ -91,6 +93,7 @@ const BOOLEAN_OPTIONS: &[&str] = &[
     "EXCLUDE_SUPPLEMENTARY",
     "HEADER_ONLY",
     "IGNORE_MISSING_MATES",
+    "IGNORE_WARNINGS",
     "INCLUDE_BQ_HISTOGRAM",
     "INCLUDE_DUPLICATES",
     "INCLUDE_INDELS",
@@ -103,12 +106,15 @@ const BOOLEAN_OPTIONS: &[&str] = &[
     "INTERVAL_ITERATOR",
     "IS_BISULFITE_SEQUENCE",
     "IS_BISULFITE_SEQUENCED",
+    "KEEP_FIRST_DUPLICATE",
     "KEEP_LENGTH_ZERO_INTERVALS",
     "MERGE_SEQUENCE_DICTIONARIES",
+    "OUTPUT_BY_READGROUP",
     "OUTPUT_PER_RG",
     "PF_READS_ONLY",
     "QUIET",
     "RECORDS_ONLY",
+    "RECOVER_SWAPPED_REF_ALT",
     "REMOVE_ALIGNMENT_INFORMATION",
     "REMOVE_DUPLICATES",
     "REMOVE_DUPLICATE_INFORMATION",
@@ -116,6 +122,7 @@ const BOOLEAN_OPTIONS: &[&str] = &[
     "RESTORE_HARDCLIPS",
     "RESTORE_ORIGINAL_QUALITIES",
     "RE_REVERSE",
+    "SANITIZE",
     "SET_ONLY_UQ",
     "SKIP_MATE_VALIDATION",
     "SORT",
@@ -128,7 +135,10 @@ const BOOLEAN_OPTIONS: &[&str] = &[
     "USE_JDK_INFLATER",
     "USE_ORIGINAL_QUALITIES",
     "USE_SEQUENTIAL_FASTQS",
+    "USE_THREADING",
+    "VALIDATE_INDEX",
     "WARN_ON_MISSING_CONTIG",
+    "WRITE_ORIGINAL_POSITION",
 ];
 
 pub fn is_boolean_option(canonical_key: &str) -> bool {
@@ -252,7 +262,15 @@ fn consume_flag_value(
 ) -> Result<(String, usize), PicardArgError> {
     let next_is_missing_or_flag = match args.get(index + 1) {
         None => true,
-        Some(next) => looks_like_flag_value(next) || (next.contains('=') && !next.starts_with('=')),
+        Some(next) => {
+            looks_like_flag_value(next)
+                || next.split_once('=').is_some_and(|(key, _)| {
+                    !key.is_empty()
+                        && key
+                            .bytes()
+                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                })
+        }
     };
     if next_is_missing_or_flag {
         if is_boolean_option(canonical_key) {
@@ -319,6 +337,20 @@ fn canonical_key_for_command(command: &str, key: &str) -> Result<String, PicardA
         (_, "R") | ("CreateSequenceDictionary", "REFERENCE") => "REFERENCE_SEQUENCE",
         (_, "SO") => "SORT_ORDER",
         (_, "CO") => "COMMENT",
+        ("AddOrReplaceReadGroups", "ID") => "RGID",
+        ("AddOrReplaceReadGroups", "LB") => "RGLB",
+        ("AddOrReplaceReadGroups", "PL") => "RGPL",
+        ("AddOrReplaceReadGroups", "PU") => "RGPU",
+        ("AddOrReplaceReadGroups", "SM") => "RGSM",
+        ("AddOrReplaceReadGroups", "CN") => "RGCN",
+        ("AddOrReplaceReadGroups", "DS") => "RGDS",
+        ("AddOrReplaceReadGroups", "DT") => "RGDT",
+        ("AddOrReplaceReadGroups", "PI") => "RGPI",
+        ("AddOrReplaceReadGroups", "PG") => "RGPG",
+        ("AddOrReplaceReadGroups", "PM") => "RGPM",
+        ("AddOrReplaceReadGroups", "KS") => "RGKS",
+        ("AddOrReplaceReadGroups", "FO") => "RGFO",
+        ("MergeSamFiles", "MSD") => "MERGE_SEQUENCE_DICTIONARIES",
         ("MarkDuplicates", "M") => "METRICS_FILE",
         (
             "MarkDuplicates"

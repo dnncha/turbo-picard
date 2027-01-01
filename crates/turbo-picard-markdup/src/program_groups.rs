@@ -50,6 +50,8 @@ impl ProgramGroups {
     pub(crate) fn chain(
         header: &mut bam::Header,
         seen: &ProgramGroupsSeen,
+        record_id: &str,
+        program_name: &str,
         version: &str,
         command_line: &str,
     ) -> Self {
@@ -58,12 +60,12 @@ impl ProgramGroups {
         let mut chained = Vec::with_capacity(seen.order.len());
         for index in java_hash_set_iteration_order(&seen.order) {
             let previous = seen.order[index].clone();
-            let id = generator.non_colliding(PROGRAM_RECORD_ID);
+            let id = generator.non_colliding(record_id);
             let mut record = HeaderRecord::new(b"PG");
             record.push_tag(b"ID", id.as_str());
             record.push_tag(b"VN", version);
             record.push_tag(b"CL", command_line);
-            record.push_tag(b"PN", PROGRAM_RECORD_ID);
+            record.push_tag(b"PN", program_name);
             if let Some(previous) = previous.as_deref() {
                 record.push_tag(b"PP", String::from_utf8_lossy(previous).as_ref());
             }
@@ -73,6 +75,7 @@ impl ProgramGroups {
         Self { chained }
     }
 
+    #[cfg(test)]
     pub(crate) fn id_for(&self, existing: Option<&[u8]>) -> Option<&str> {
         self.chained
             .iter()
@@ -81,18 +84,29 @@ impl ProgramGroups {
     }
 
     pub(crate) fn retag(&self, record: &mut bam::Record) -> Result<(), rust_htslib::errors::Error> {
+        if self.chained.is_empty() {
+            return Ok(());
+        }
+        let mut single_char = [0_u8; 1];
         let existing = match record.aux(b"PG") {
-            Ok(Aux::String(value)) => Some(value.as_bytes().to_vec()),
-            Ok(Aux::Char(value)) => Some(vec![value]),
+            Ok(Aux::String(value)) => Some(value.as_bytes()),
+            Ok(Aux::Char(value)) => {
+                single_char[0] = value;
+                Some(&single_char[..])
+            }
             _ => None,
         };
-        let Some(id) = self.id_for(existing.as_deref()).map(str::to_string) else {
+        let Some(id_index) = self
+            .chained
+            .iter()
+            .position(|(previous, _)| previous.as_deref() == existing)
+        else {
             return Ok(());
         };
         if existing.is_some() {
             record.remove_aux(b"PG")?;
         }
-        record.push_aux(b"PG", Aux::String(&id))
+        record.push_aux(b"PG", Aux::String(&self.chained[id_index].1))
     }
 }
 
@@ -203,7 +217,14 @@ mod tests {
         let mut header = header_with_program_ids(&id_refs);
         let mut seen = ProgramGroupsSeen::default();
         seen.observe_value(Some(b"bwa"));
-        let groups = ProgramGroups::chain(&mut header, &seen, "test", "MarkDuplicates");
+        let groups = ProgramGroups::chain(
+            &mut header,
+            &seen,
+            PROGRAM_RECORD_ID,
+            PROGRAM_RECORD_ID,
+            "test",
+            "MarkDuplicates",
+        );
         assert_eq!(groups.id_for(Some(b"bwa")), Some("MarkDuplicates.G"));
         assert_eq!(groups.id_for(None), None);
         let text = String::from_utf8_lossy(&header.to_bytes()).to_string();
@@ -218,7 +239,14 @@ mod tests {
         let mut seen = ProgramGroupsSeen::default();
         seen.observe_value(None);
         seen.observe_value(None);
-        let groups = ProgramGroups::chain(&mut header, &seen, "test", "cl");
+        let groups = ProgramGroups::chain(
+            &mut header,
+            &seen,
+            PROGRAM_RECORD_ID,
+            PROGRAM_RECORD_ID,
+            "test",
+            "cl",
+        );
         assert_eq!(groups.id_for(None), Some("MarkDuplicates"));
     }
 
@@ -230,7 +258,14 @@ mod tests {
             seen.observe_value(Some(value.as_bytes()));
         }
         seen.observe_value(None);
-        let groups = ProgramGroups::chain(&mut header, &seen, "test", "cl");
+        let groups = ProgramGroups::chain(
+            &mut header,
+            &seen,
+            PROGRAM_RECORD_ID,
+            PROGRAM_RECORD_ID,
+            "test",
+            "cl",
+        );
         assert_eq!(groups.id_for(Some(b"zeta")), Some("MarkDuplicates.1"));
         assert_eq!(groups.id_for(None), Some("MarkDuplicates.2"));
         assert_eq!(groups.id_for(Some(b"alpha")), Some("MarkDuplicates.3"));

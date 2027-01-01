@@ -89,8 +89,14 @@ print("CollectMultipleMetrics runtime option side effects match Picard")
 PY
 
 if ! command -v Rscript >/dev/null 2>&1; then
-  echo "Skipping chart-producing CollectMultipleMetrics parity checks because upstream Picard requires Rscript for those child programs" >&2
-  exit 0
+  stub_bin="$workdir/stub-bin"
+  mkdir -p "$stub_bin"
+  cat > "$stub_bin/Rscript" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+  chmod +x "$stub_bin/Rscript"
+  export PATH="$stub_bin:$PATH"
 fi
 
 cargo run -q -p turbo-picard-cli --bin picard -- \

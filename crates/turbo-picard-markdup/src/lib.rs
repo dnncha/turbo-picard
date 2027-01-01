@@ -110,27 +110,73 @@ struct ReadEndDuplicateKey {
 
 #[derive(Debug, Default)]
 struct BarcodeRegistry {
-    by_value: HashMap<Vec<u8>, BarcodeId>,
+    by_value: HashMap<ExternalBarcodeValues, BarcodeId>,
+    values: Vec<ExternalBarcodeValues>,
 }
 
 impl BarcodeRegistry {
-    fn intern(
+    fn intern_values(
         &mut self,
-        barcode: Option<Vec<u8>>,
+        barcode: ExternalBarcodeValues,
     ) -> Result<Option<BarcodeId>, MarkDuplicatesError> {
-        let Some(barcode) = barcode else {
+        if barcode.is_empty() {
             return Ok(None);
-        };
-        if let Some(id) = self.by_value.get(barcode.as_slice()) {
+        }
+        if let Some(id) = self.by_value.get(&barcode) {
             return Ok(Some(*id));
         }
-        let id = u32::try_from(self.by_value.len())
+        let id = u32::try_from(self.values.len())
             .ok()
             .and_then(|value| value.checked_add(1))
             .and_then(BarcodeId::new)
             .ok_or(MarkDuplicatesError::TooManyBarcodes)?;
+        self.values.push(barcode.clone());
         self.by_value.insert(barcode, id);
         Ok(Some(id))
+    }
+
+    fn get(&self, id: BarcodeId) -> Option<&ExternalBarcodeValues> {
+        self.values.get(id.get().saturating_sub(1) as usize)
+    }
+
+    #[cfg(test)]
+    fn intern(
+        &mut self,
+        barcode: Option<Vec<u8>>,
+    ) -> Result<Option<BarcodeId>, MarkDuplicatesError> {
+        self.intern_values(ExternalBarcodeValues {
+            primary: barcode,
+            read_one: None,
+            read_two: None,
+        })
+    }
+
+    fn merge_pair(
+        &mut self,
+        first_id: Option<BarcodeId>,
+        first_flags: u16,
+        second_id: Option<BarcodeId>,
+        second_flags: u16,
+    ) -> Result<Option<BarcodeId>, MarkDuplicatesError> {
+        if first_id.is_none() && second_id.is_none() {
+            return Ok(None);
+        }
+        let empty = ExternalBarcodeValues::empty();
+        let first = first_id.and_then(|id| self.get(id)).unwrap_or(&empty);
+        let second = second_id.and_then(|id| self.get(id)).unwrap_or(&empty);
+        let primary = if first_flags & FIRST_IN_PAIR_FLAG != 0 {
+            first.primary.clone().or_else(|| second.primary.clone())
+        } else if second_flags & FIRST_IN_PAIR_FLAG != 0 {
+            second.primary.clone().or_else(|| first.primary.clone())
+        } else {
+            first.primary.clone().or_else(|| second.primary.clone())
+        };
+        let merged = ExternalBarcodeValues {
+            primary,
+            read_one: first.read_one.clone().or_else(|| second.read_one.clone()),
+            read_two: first.read_two.clone().or_else(|| second.read_two.clone()),
+        };
+        self.intern_values(merged)
     }
 }
 
@@ -189,19 +235,38 @@ fn open_markdup_reader(
     Ok(hts_io::open_reader(path, markdup_reference(config))?)
 }
 
+fn open_markdup_reader_pipelined(
+    config: &MarkDuplicatesConfig,
+    path: &str,
+) -> Result<bam::Reader, MarkDuplicatesError> {
+    Ok(hts_io::open_reader_pipelined(
+        path,
+        markdup_reference(config),
+    )?)
+}
+
 fn open_markdup_writer(
     config: &MarkDuplicatesConfig,
     output: &str,
     header: &bam::Header,
 ) -> Result<bam::Writer, MarkDuplicatesError> {
     let format = hts_io::writer_format_for_output(output)?;
+    let compression_level = config
+        .compression_level
+        .or_else(|| (format == bam::Format::Bam).then_some(5));
     Ok(hts_io::open_writer(
         output,
         header,
         format,
         markdup_reference(config),
-        config.compression_level,
+        compression_level,
     )?)
+}
+
+fn append_config_comments(header: &mut bam::Header, config: &MarkDuplicatesConfig) {
+    for comment in &config.comments {
+        header.push_comment(comment.as_bytes());
+    }
 }
 
 #[derive(Debug, Default)]
@@ -305,11 +370,13 @@ fn run_hts_container(
         &mut records,
         &mut read_ends,
         &eligible_indices,
+        &mut barcode_registry,
         &mut summary,
         &mut library_registry,
         config,
     )?;
     let program_groups = chain_program_groups(&mut header, &program_groups_seen, config);
+    append_config_comments(&mut header, config);
     let mut writer = open_markdup_writer(config, &config.output, &header)?;
 
     {
@@ -335,7 +402,7 @@ fn run_hts_container(
     Ok(summary)
 }
 
-const EXTERNAL_MARKDUP_MAX_RECORDS_IN_RAM: usize = 500_000;
+const EXTERNAL_MARKDUP_MAX_RECORDS_IN_RAM: usize = 4_000_000;
 const EXTERNAL_MARKDUP_MAX_BYTES_IN_RAM: usize = 256 * 1024 * 1024;
 const DEFAULT_MAX_OPTICAL_DUPLICATE_SET_SIZE: usize = 300_000;
 
@@ -376,12 +443,13 @@ fn external_sorter(tmp_dir: &Path, prefix: &str) -> Result<ExternalSorter, MarkD
     external_sorter_with_bytes(tmp_dir, prefix, EXTERNAL_MARKDUP_MAX_BYTES_IN_RAM)
 }
 
+#[cfg(test)]
 fn external_sorter_with_bytes(
     tmp_dir: &Path,
     prefix: &str,
     max_bytes: usize,
 ) -> Result<ExternalSorter, MarkDuplicatesError> {
-    external_sorter_with_options(tmp_dir, prefix, max_bytes, true)
+    external_sorter_with_options(tmp_dir, prefix, max_bytes, true, None)
 }
 
 fn external_unordered_sorter(
@@ -396,7 +464,7 @@ fn external_unordered_sorter_with_bytes(
     prefix: &str,
     max_bytes: usize,
 ) -> Result<ExternalSorter, MarkDuplicatesError> {
-    external_sorter_with_options(tmp_dir, prefix, max_bytes, false)
+    external_sorter_with_options(tmp_dir, prefix, max_bytes, false, None)
 }
 
 fn external_sorter_with_options(
@@ -404,9 +472,13 @@ fn external_sorter_with_options(
     prefix: &str,
     max_bytes: usize,
     stable_order: bool,
+    max_records_override: Option<u32>,
 ) -> Result<ExternalSorter, MarkDuplicatesError> {
     let mut sort_config = ExternalSortConfig::new(tmp_dir);
-    sort_config.max_records_in_ram = EXTERNAL_MARKDUP_MAX_RECORDS_IN_RAM;
+    sort_config.max_records_in_ram = max_records_override
+        .and_then(|value| usize::try_from(value).ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(EXTERNAL_MARKDUP_MAX_RECORDS_IN_RAM);
     sort_config.max_bytes_in_ram = max_bytes;
     sort_config.merge_fan_in = 64;
     sort_config.threads = bgzf_threads_for(HtsThreadRole::Reader).unwrap_or(1);
@@ -718,18 +790,25 @@ fn run_external_query_grouped_plan(
     };
     let temporary = external_plan_tempdir(config)?;
     let pair_bytes = EXTERNAL_MARKDUP_MAX_BYTES_IN_RAM / 4 * 3;
-    let mut pair_sorter = external_unordered_sorter_with_bytes(
+    let mut pair_sorter = external_sorter_with_options(
         temporary.path(),
         "turbo-picard-markdup-pair",
         pair_bytes,
+        false,
+        config.max_records_in_ram,
     )?;
-    let mut fragment_stage = FragmentStage::new(external_unordered_sorter(
+    let mut fragment_stage = FragmentStage::new(external_sorter_with_options(
         temporary.path(),
         "turbo-picard-markdup-fragment",
+        EXTERNAL_MARKDUP_MAX_BYTES_IN_RAM,
+        false,
+        config.max_records_in_ram,
     )?);
     let mut rg_registry = ReadGroupRegistry::default();
     let mut record_count = 0_u64;
     let mut program_groups_seen = ProgramGroupsSeen::default();
+    let track_program_groups = config.add_pg_tag_to_reads && config.program_record_id.is_some();
+    let mut saw_dt = false;
     let mut current_qname = Vec::<u8>::new();
     let mut has_template = false;
     let mut template_rg_ordinals = Vec::<(u32, u64)>::new();
@@ -741,7 +820,12 @@ fn run_external_query_grouped_plan(
 
     while let Some(result) = reader.read(&mut record) {
         result?;
-        program_groups_seen.observe(&record);
+        if track_program_groups {
+            program_groups_seen.observe(&record);
+        }
+        if config.clear_dt && !saw_dt && record.aux(b"DT").is_ok() {
+            saw_dt = true;
+        }
         let flag = record.flags() & !DUPLICATE_FLAG;
         if record.flags() != flag {
             record.set_flags(flag);
@@ -892,9 +976,12 @@ fn run_external_query_grouped_plan(
     }
 
     let program_groups = chain_program_groups(&mut header, &program_groups_seen, config);
+    append_config_comments(&mut header, config);
     let mut writer = open_markdup_writer(config, &config.output, &header)?;
     let mut replay_ordinal = 0_u64;
-    let mut replay_reader = open_markdup_reader(config, first_input)?;
+    let mut replay_reader = open_markdup_reader_pipelined(config, first_input)?;
+    let mut replay_config = config.clone();
+    replay_config.clear_dt = config.clear_dt && saw_dt;
     match decision_store {
         DecisionStore::Bitset(bitset) => {
             let mut replay = DecisionStoreReplay::Bitset(bitset);
@@ -903,7 +990,7 @@ fn run_external_query_grouped_plan(
                 &mut replay,
                 &mut replay_ordinal,
                 &rg_registry,
-                config,
+                &replay_config,
                 &program_groups,
                 &mut writer,
             )?;
@@ -922,7 +1009,7 @@ fn run_external_query_grouped_plan(
                 &mut replay,
                 &mut replay_ordinal,
                 &rg_registry,
-                config,
+                &replay_config,
                 &program_groups,
                 &mut writer,
             )?;
@@ -959,7 +1046,7 @@ fn try_run_external_plan(
     {
         drop(reader);
         if config.inputs.len() != 1 {
-            return Ok(None);
+            return Err(MarkDuplicatesError::UnsupportedQueryGroupedMultiInput);
         }
         return run_external_query_grouped_plan(config, rewrite_header_to_unknown_query).map(Some);
     }
@@ -1003,22 +1090,34 @@ fn try_run_external_plan(
     let temporary = external_plan_tempdir(config)?;
     let pair_bytes = EXTERNAL_MARKDUP_MAX_BYTES_IN_RAM / 8 * 3;
     let qname_bytes = EXTERNAL_MARKDUP_MAX_BYTES_IN_RAM - pair_bytes;
-    let mut qname_sorter =
-        external_sorter_with_bytes(temporary.path(), "turbo-picard-markdup-qname", qname_bytes)?;
-    let mut pair_sorter = external_unordered_sorter_with_bytes(
+    let mut qname_sorter = external_sorter_with_options(
+        temporary.path(),
+        "turbo-picard-markdup-qname",
+        qname_bytes,
+        true,
+        config.max_records_in_ram,
+    )?;
+    let mut pair_sorter = external_sorter_with_options(
         temporary.path(),
         "turbo-picard-markdup-pair",
         pair_bytes,
+        false,
+        config.max_records_in_ram,
     )?;
     let mut rg_registry = ReadGroupRegistry::default();
     let mut mate_cache = external_mates::CompactMateCache::new(barcodes_enabled);
-    let mut fragment_stage = FragmentStage::new(external_unordered_sorter(
+    let mut fragment_stage = FragmentStage::new(external_sorter_with_options(
         temporary.path(),
         "turbo-picard-markdup-fragment",
+        EXTERNAL_MARKDUP_MAX_BYTES_IN_RAM,
+        false,
+        config.max_records_in_ram,
     )?);
     let mut record_count = 0_u64;
     let mut program_groups_seen = ProgramGroupsSeen::default();
-    let mut last_output_order = None::<(i32, i64, Vec<u8>, u16)>;
+    let track_program_groups = config.add_pg_tag_to_reads && config.program_record_id.is_some();
+    let mut saw_dt = false;
+    let mut last_output_order = None::<((i32, i64), Vec<u8>, u16)>;
     let mut last_coordinate = None::<(i32, i64)>;
 
     for input in &config.inputs {
@@ -1027,7 +1126,12 @@ fn try_run_external_plan(
         let mut record = bam::Record::new();
         while let Some(result) = reader.read(&mut record) {
             result?;
-            program_groups_seen.observe(&record);
+            if track_program_groups {
+                program_groups_seen.observe(&record);
+            }
+            if config.clear_dt && !saw_dt && record.aux(b"DT").is_ok() {
+                saw_dt = true;
+            }
             let flag = record.flags() & !DUPLICATE_FLAG;
             if record.flags() != flag {
                 record.set_flags(flag);
@@ -1039,7 +1143,11 @@ fn try_run_external_plan(
                 }
                 last_coordinate = Some(coordinate);
             } else {
-                let output_order = (record.tid(), record.pos(), record.qname().to_vec(), flag);
+                let output_order = (
+                    bounded_plan::coordinate_key(record.tid(), record.pos()),
+                    record.qname().to_vec(),
+                    flag,
+                );
                 if last_output_order
                     .as_ref()
                     .is_some_and(|previous| output_order.cmp(previous) == Ordering::Less)
@@ -1145,17 +1253,20 @@ fn try_run_external_plan(
     }
 
     let program_groups = chain_program_groups(&mut header, &program_groups_seen, config);
+    append_config_comments(&mut header, config);
     let mut writer = open_markdup_writer(config, &config.output, &header)?;
     let mut replay_ordinal = 0_u64;
+    let mut replay_config = config.clone();
+    replay_config.clear_dt = config.clear_dt && saw_dt;
     match decision_store {
         DecisionStore::Bitset(bitset) => {
             for input in &config.inputs {
-                let mut replay_reader = open_markdup_reader(config, input)?;
+                let mut replay_reader = open_markdup_reader_pipelined(config, input)?;
                 write_external_plan_records_bitset(
                     &mut replay_reader,
                     &bitset,
                     &mut replay_ordinal,
-                    config,
+                    &replay_config,
                     &program_groups,
                     &mut writer,
                 )?;
@@ -1167,13 +1278,13 @@ fn try_run_external_plan(
             let mut decisions = BufReader::new(File::open(&decision_path)?);
             let mut next_duplicate = read_external_duplicate_decision(&mut decisions)?;
             for input in &config.inputs {
-                let mut replay_reader = open_markdup_reader(config, input)?;
+                let mut replay_reader = open_markdup_reader_pipelined(config, input)?;
                 write_external_plan_records(
                     &mut replay_reader,
                     &mut decisions,
                     &mut replay_ordinal,
                     &mut next_duplicate,
-                    config,
+                    &replay_config,
                     &program_groups,
                     &mut writer,
                 )?;
@@ -1549,7 +1660,18 @@ struct CompactPairEntry {
     library_id: LibraryId,
     rg_id: u32,
     combined_score: u64,
+    first_is_left: bool,
     optical_coords: Option<(i16, i16, i16)>,
+}
+
+impl CompactPairEntry {
+    const fn left_ordinal(&self) -> u64 {
+        if self.first_is_left {
+            self.first_ordinal
+        } else {
+            self.second_ordinal
+        }
+    }
 }
 
 fn tie_break_coords(coords: Option<(i16, i16, i16)>) -> (i64, i64, i64) {
@@ -1624,6 +1746,7 @@ fn decode_compact_pair_into(
         library_id: header.library_id,
         rg_id: header.rg_id,
         combined_score: header.combined_score,
+        first_is_left: header.first_is_left,
         optical_coords: header.optical_coords,
     });
     Ok(())
@@ -1766,34 +1889,36 @@ fn process_compact_pair_group(
     let Some((rep_idx, rep_entry)) = entries.iter().enumerate().max_by(|(_, left), (_, right)| {
         let left_loc = tie_break_coords(left.optical_coords);
         let right_loc = tie_break_coords(right.optical_coords);
-        let left_min_ord = left.first_ordinal.min(left.second_ordinal);
-        let right_min_ord = right.first_ordinal.min(right.second_ordinal);
+        let left_ord = left.left_ordinal();
+        let right_ord = right.left_ordinal();
         left.combined_score
             .cmp(&right.combined_score)
             .then_with(|| right_loc.cmp(&left_loc))
-            .then_with(|| right_min_ord.cmp(&left_min_ord))
+            .then_with(|| right_ord.cmp(&left_ord))
     }) else {
         return Ok(());
     };
-    let rep_min_ordinal = rep_entry.first_ordinal.min(rep_entry.second_ordinal);
+    let rep_left_ordinal = rep_entry.left_ordinal();
 
     let optical_keys = if matches!(
         processing_config.read_name_parser,
         ReadNameLocationParser::Disabled
-    ) || entries.len() > DEFAULT_MAX_OPTICAL_DUPLICATE_SET_SIZE
-    {
+    ) {
         HashSet::default()
     } else {
         let mut reads = entries
             .iter()
             .enumerate()
             .map(|(idx, entry)| {
-                let min_ordinal = entry.first_ordinal.min(entry.second_ordinal);
+                let left_ord = entry.left_ordinal();
                 (
-                    (min_ordinal, idx),
+                    (left_ord, idx),
                     OpticalRead {
                         name: idx.to_le_bytes().to_vec(),
-                        orientation: optical_orientation(entry.first_flags),
+                        orientation: optical_orientation_pair(
+                            entry.first_flags,
+                            entry.second_flags,
+                        ),
                         location: entry.optical_coords.map(|(tile, x, y)| ReadLocation {
                             read_group: rg_registry.get(entry.rg_id).map(<[u8]>::to_vec),
                             tile: i64::from(tile),
@@ -1843,7 +1968,7 @@ fn process_compact_pair_group(
         .then(|| {
             (
                 i32::try_from(set_size).unwrap_or(i32::MAX),
-                i32::try_from(rep_min_ordinal).unwrap_or(i32::MAX),
+                i32::try_from(rep_left_ordinal).unwrap_or(i32::MAX),
             )
         });
 
@@ -2104,29 +2229,38 @@ fn process_external_duplicate_group_with_store(
     let optical_names = if matches!(
         processing_config.read_name_parser,
         ReadNameLocationParser::Disabled
-    ) || names.len() > DEFAULT_MAX_OPTICAL_DUPLICATE_SET_SIZE
-    {
+    ) {
         HashSet::default()
     } else {
-        let mut reads = group
-            .iter()
-            .filter(|member| {
-                names
-                    .get(member.template_key.as_slice())
-                    .is_some_and(|(_, ordinal)| *ordinal == member.ordinal)
-            })
-            .map(|member| OpticalRead {
-                name: member.template_key.clone(),
-                orientation: optical_orientation(member.flags),
-                location: processing_config
-                    .read_name_parser
-                    .coordinates(member.qname.as_slice())
-                    .map(|(tile, x, y)| ReadLocation {
-                        read_group: member.read_group.clone(),
-                        tile,
-                        x,
-                        y,
-                    }),
+        let mut by_key = HashMap::<&[u8], Vec<&ExternalPlanRecord>>::default();
+        for member in group {
+            by_key
+                .entry(member.template_key.as_slice())
+                .or_default()
+                .push(member);
+        }
+        let mut reads = by_key
+            .into_iter()
+            .filter_map(|(template_key, members)| {
+                let first = *members.first()?;
+                let orientation = if let Some(second) = members.get(1) {
+                    optical_orientation_pair(first.flags, second.flags)
+                } else {
+                    optical_orientation(first.flags)
+                };
+                Some(OpticalRead {
+                    name: template_key.to_vec(),
+                    orientation,
+                    location: processing_config
+                        .read_name_parser
+                        .coordinates(first.qname.as_slice())
+                        .map(|(tile, x, y)| ReadLocation {
+                            read_group: first.read_group.clone(),
+                            tile,
+                            x,
+                            y,
+                        }),
+                })
             })
             .collect::<Vec<_>>();
         reads.sort_by_key(|read| {
@@ -2523,6 +2657,7 @@ fn try_run_single_bam_compact_plan(
         &mut records,
         &mut read_ends,
         &eligible_indices,
+        &mut barcode_registry,
         &mut summary,
         &mut library_registry,
         config,
@@ -2530,8 +2665,9 @@ fn try_run_single_bam_compact_plan(
     drop(reader);
 
     let program_groups = chain_program_groups(&mut header, &program_groups_seen, config);
+    append_config_comments(&mut header, config);
     let mut writer = open_markdup_writer(config, &config.output, &header)?;
-    let mut replay_reader = open_markdup_reader(config, first_input)?;
+    let mut replay_reader = open_markdup_reader_pipelined(config, first_input)?;
     write_compact_plan_records(
         &mut replay_reader,
         &records,
@@ -2550,11 +2686,13 @@ fn mark_duplicate_plan(
     records: &mut [bam::Record],
     read_ends: &mut [ReadEndMetadata],
     eligible_indices: &[usize],
+    barcode_registry: &mut BarcodeRegistry,
     summary: &mut MarkDuplicatesSummary,
     library_registry: &mut LibraryRegistry,
     config: &MarkDuplicatesConfig,
 ) -> Result<Vec<bool>, MarkDuplicatesError> {
-    let duplicate_groups = duplicate_groups(records, read_ends, eligible_indices);
+    let duplicate_groups =
+        duplicate_groups(records, read_ends, eligible_indices, barcode_registry)?;
     let mut optical_duplicate_records = vec![false; records.len()];
     let track_duplicate_set_histogram = tracks_duplicate_set_histogram(config);
     let read_name_parser = ReadNameLocationParser::from_config(config)?;
@@ -3196,7 +3334,7 @@ impl BamRecordReadState<'_> {
                 quality_score: quality_score(&record),
                 barcode_id: self
                     .barcode_registry
-                    .intern(bam_barcode(&record, self.config))?,
+                    .intern_values(external_barcode_values(&record, self.config))?,
             };
             self.eligible_indices.push(record_index);
             self.read_ends.push(read_end);
@@ -3234,13 +3372,15 @@ fn compact_plan_record(record: &bam::Record) -> bam::Record {
     compact.set_mtid(record.mtid());
     compact.set_mpos(record.mpos());
     compact.set_insert_size(record.insert_size());
+    if let Ok(rg) = record.aux(b"RG") {
+        let _ = compact.push_aux(b"RG", rg);
+    }
     compact
 }
 
 fn compare_bam_output_order(left: &bam::Record, right: &bam::Record) -> Ordering {
-    left.tid()
-        .cmp(&right.tid())
-        .then_with(|| left.pos().cmp(&right.pos()))
+    bounded_plan::coordinate_key(left.tid(), left.pos())
+        .cmp(&bounded_plan::coordinate_key(right.tid(), right.pos()))
         .then_with(|| left.qname().cmp(right.qname()))
         .then_with(|| left.flags().cmp(&right.flags()))
 }
@@ -3337,7 +3477,7 @@ impl ReadNameLocationParser {
     fn from_config(config: &MarkDuplicatesConfig) -> Result<Self, MarkDuplicatesError> {
         match config.read_name_regex.as_deref() {
             Some("null") => Ok(Self::Disabled),
-            Some(pattern) => Regex::new(pattern)
+            Some(pattern) => Regex::new(&format!("^(?:{pattern})$"))
                 .map(Self::Custom)
                 .map_err(MarkDuplicatesError::InvalidReadNameRegex),
             None => Ok(Self::Default),
@@ -3369,11 +3509,10 @@ impl ReadNameLocationParser {
                 if whole.start() != 0 || whole.end() != text.len() {
                     return None;
                 }
-                Some((
-                    captures.get(1)?.as_str().parse().ok()?,
-                    captures.get(2)?.as_str().parse().ok()?,
-                    captures.get(3)?.as_str().parse().ok()?,
-                ))
+                let tile: i32 = captures.get(1)?.as_str().parse().ok()?;
+                let x: i32 = captures.get(2)?.as_str().parse().ok()?;
+                let y: i32 = captures.get(3)?.as_str().parse().ok()?;
+                Some((i64::from(tile), i64::from(x), i64::from(y)))
             }
         }
     }
@@ -3390,17 +3529,32 @@ fn optical_duplicate_record_indices(
     read_name_parser: &ReadNameLocationParser,
     optical_duplicate_pixel_distance: Option<u32>,
 ) -> OpticalDuplicateRecords {
-    let mut seen_names = HashSet::<&[u8]>::default();
-    let mut reads = Vec::new();
+    let mut order = Vec::<&[u8]>::new();
+    let mut by_name = HashMap::<&[u8], Vec<usize>>::default();
     for index in group.iter().copied() {
         let name = records[index].qname();
-        if seen_names.insert(name) {
-            reads.push(OpticalRead {
-                name: name.to_vec(),
-                orientation: optical_orientation(records[index].flags()),
-                location: read_location_for_record(&records[index], read_name_parser),
-            });
-        }
+        let entry = by_name.entry(name).or_insert_with(|| {
+            order.push(name);
+            Vec::new()
+        });
+        entry.push(index);
+    }
+    let mut reads = Vec::with_capacity(order.len());
+    for name in order {
+        let Some(indices) = by_name.get(name) else {
+            continue;
+        };
+        let first_idx = indices[0];
+        let orientation = if let Some(&second_idx) = indices.get(1) {
+            optical_orientation_pair(records[first_idx].flags(), records[second_idx].flags())
+        } else {
+            optical_orientation(records[first_idx].flags())
+        };
+        reads.push(OpticalRead {
+            name: name.to_vec(),
+            orientation,
+            location: read_location_for_record(&records[first_idx], read_name_parser),
+        });
     }
 
     let optical_names = find_optical_duplicate_names(
@@ -3467,15 +3621,14 @@ fn parse_default_read_coordinates(text: &str) -> Option<(i64, i64, i64)> {
 
 fn parse_numeric_prefix(value: &str) -> Option<i64> {
     let bytes = value.as_bytes();
-    let mut end = usize::from(bytes.first() == Some(&b'-'));
-    let first_digit = end;
+    let mut end = 0_usize;
     while bytes.get(end).is_some_and(u8::is_ascii_digit) {
         end += 1;
     }
-    if end == first_digit {
+    if end == 0 {
         return None;
     }
-    value[..end].parse().ok()
+    value[..end].parse::<i32>().ok().map(i64::from)
 }
 
 #[derive(Debug, Clone)]
@@ -3491,6 +3644,27 @@ enum OpticalOrientation {
     ForwardReverse,
     ReverseForward,
     ReverseReverse,
+}
+
+fn optical_orientation_pair(first_flags: u16, second_flags: u16) -> Option<OpticalOrientation> {
+    if first_flags & 0x1 == 0 {
+        return None;
+    }
+    let first_rev = first_flags & 0x10 != 0;
+    let second_rev = second_flags & 0x10 != 0;
+    let (r1_rev, r2_rev) = if first_flags & FIRST_IN_PAIR_FLAG != 0 {
+        (first_rev, second_rev)
+    } else if second_flags & FIRST_IN_PAIR_FLAG != 0 {
+        (second_rev, first_rev)
+    } else {
+        (first_rev, second_rev)
+    };
+    Some(match (r1_rev, r2_rev) {
+        (false, false) => OpticalOrientation::ForwardForward,
+        (false, true) => OpticalOrientation::ForwardReverse,
+        (true, false) => OpticalOrientation::ReverseForward,
+        (true, true) => OpticalOrientation::ReverseReverse,
+    })
 }
 
 fn optical_orientation(flags: u16) -> Option<OpticalOrientation> {
@@ -3743,12 +3917,29 @@ fn add_duplicate_set_member_tags(
         return Ok(());
     }
 
-    let duplicate_set_index = group
+    let rep_indices = group
         .iter()
         .copied()
         .filter(|index| records[*index].qname() == representative_name)
-        .min()
-        .unwrap_or(group[0]);
+        .collect::<Vec<_>>();
+    let duplicate_set_index = if rep_indices.len() == 2 {
+        let a = rep_indices[0];
+        let b = rep_indices[1];
+        if codec::pair_first_is_left(
+            records[a].tid(),
+            unclipped_record_position(&records[a]),
+            records[a].flags(),
+            records[b].tid(),
+            unclipped_record_position(&records[b]),
+            records[b].flags(),
+        ) {
+            a
+        } else {
+            b
+        }
+    } else {
+        rep_indices.into_iter().min().unwrap_or(group[0])
+    };
     let duplicate_set_size = i32::try_from(member_names.len()).unwrap_or(i32::MAX);
     let duplicate_set_index = i32::try_from(duplicate_set_index).unwrap_or(i32::MAX);
 
@@ -3847,7 +4038,29 @@ fn chain_program_groups(
     if !config.add_pg_tag_to_reads {
         return ProgramGroups::default();
     }
-    ProgramGroups::chain(header, seen, &program_version(), &program_command_line())
+    let Some(record_id) = config.program_record_id.as_deref() else {
+        return ProgramGroups::default();
+    };
+    let program_name = config
+        .program_group_name
+        .as_deref()
+        .unwrap_or(program_groups::PROGRAM_RECORD_ID);
+    let version = config
+        .program_group_version
+        .clone()
+        .unwrap_or_else(program_version);
+    let command_line = config
+        .program_group_command_line
+        .clone()
+        .unwrap_or_else(program_command_line);
+    ProgramGroups::chain(
+        header,
+        seen,
+        record_id,
+        program_name,
+        &version,
+        &command_line,
+    )
 }
 
 fn picard_bai_path(output: &str) -> String {
@@ -3900,18 +4113,23 @@ fn duplicate_groups(
     records: &[bam::Record],
     read_ends: &[ReadEndMetadata],
     eligible_indices: &[usize],
-) -> HashMap<ReadEndDuplicateKey, Vec<usize>> {
-    let mut paired_by_name = HashMap::<&[u8], usize>::default();
+    barcode_registry: &mut BarcodeRegistry,
+) -> Result<HashMap<ReadEndDuplicateKey, Vec<usize>>, MarkDuplicatesError> {
+    let mut paired_by_name = HashMap::<(Option<Vec<u8>>, &[u8]), usize>::default();
     let mut duplicate_groups = HashMap::<ReadEndDuplicateKey, Vec<usize>>::default();
 
     for index in eligible_indices.iter().copied() {
         let record = &records[index];
         if duplicate_candidate_is_pair(record.flags()) {
-            if let Some(first_index) = paired_by_name.remove(record.qname()) {
+            let key_pair = (record_read_group(record), record.qname());
+            if let Some(first_index) = paired_by_name.remove(&key_pair) {
                 let indices = [first_index, index];
-                let barcode_id = indices
-                    .iter()
-                    .find_map(|index| read_ends[*index].barcode_id);
+                let barcode_id = barcode_registry.merge_pair(
+                    read_ends[first_index].barcode_id,
+                    records[first_index].flags(),
+                    read_ends[index].barcode_id,
+                    record.flags(),
+                )?;
                 let key = pair_duplicate_key(
                     &records[first_index],
                     record,
@@ -3921,12 +4139,12 @@ fn duplicate_groups(
                 );
                 duplicate_groups.entry(key).or_default().extend(indices);
             } else {
-                paired_by_name.insert(record.qname(), index);
+                paired_by_name.insert(key_pair, index);
             }
         }
     }
 
-    duplicate_groups
+    Ok(duplicate_groups)
 }
 
 fn mark_fragment_duplicate_groups(
@@ -4000,6 +4218,7 @@ fn mark_unpaired_duplicate_record(
     records[index].set_flags(flag | DUPLICATE_FLAG);
 }
 
+#[cfg(test)]
 fn bam_barcode(record: &bam::Record, config: &MarkDuplicatesConfig) -> Option<Vec<u8>> {
     if let Some(tag) = config.barcode_tag.as_deref() {
         return bam_tag_value(record, tag);
@@ -4025,6 +4244,7 @@ fn bam_tag_value(record: &bam::Record, tag: &str) -> Option<Vec<u8>> {
     }
 }
 
+#[cfg(test)]
 fn combined_barcode<T>(read_one: Option<T>, read_two: Option<T>) -> Option<Vec<u8>>
 where
     T: AsRef<[u8]>,
@@ -4088,7 +4308,14 @@ fn pair_duplicate_key(
 ) -> ReadEndDuplicateKey {
     let first_position = first_read_end.unclipped_position;
     let second_position = second_read_end.unclipped_position;
-    let (left, right) = if (first.tid(), first_position) <= (second.tid(), second_position) {
+    let (left, right) = if codec::pair_first_is_left(
+        first.tid(),
+        first_position,
+        first.flags(),
+        second.tid(),
+        second_position,
+        second.flags(),
+    ) {
         ((first, first_read_end), (second, second_read_end))
     } else {
         ((second, second_read_end), (first, first_read_end))
@@ -4244,22 +4471,26 @@ fn parse_cigar(cigar: &str, line_number: usize) -> Result<Vec<(i64, char)>, Mark
     Ok(operations)
 }
 
+const MAX_SINGLE_READ_SCORE: u64 = 16_383;
+const QC_PASS_SCORE_BIAS: u64 = 16_384;
+const QC_FAIL_FLAG: u16 = 0x200;
+
 fn quality_score(record: &bam::Record) -> u64 {
     let qualities = hts_io::base_qualities(record);
-    if qualities.len() <= 1_000_000 {
-        let mut sum = 0_u32;
-        for &quality in qualities {
-            if quality >= 15 {
-                sum += u32::from(quality);
+    let mut sum = 0_u64;
+    for &quality in qualities {
+        if quality >= 15 {
+            sum += u64::from(quality);
+            if sum >= MAX_SINGLE_READ_SCORE {
+                sum = MAX_SINGLE_READ_SCORE;
+                break;
             }
         }
-        u64::from(sum)
+    }
+    if record.flags() & QC_FAIL_FLAG == 0 {
+        sum + QC_PASS_SCORE_BIAS
     } else {
-        qualities
-            .iter()
-            .filter(|quality| **quality >= 15)
-            .map(|quality| u64::from(*quality))
-            .sum()
+        sum
     }
 }
 
@@ -4294,7 +4525,7 @@ fn best_duplicate_representative_index(
     read_ends: &mut [ReadEndMetadata],
     read_name_parser: &ReadNameLocationParser,
 ) -> Option<usize> {
-    let mut scores_by_name = HashMap::<&[u8], (usize, u64, (i64, i64, i64))>::default();
+    let mut scores_by_name = HashMap::<&[u8], (usize, usize, u64, (i64, i64, i64))>::default();
 
     for index in group.iter().copied() {
         let score = if read_ends[index].quality_score == UNCOMPUTED_QUALITY_SCORE {
@@ -4305,21 +4536,39 @@ fn best_duplicate_representative_index(
             read_ends[index].quality_score
         };
         let name = records[index].qname();
-        let entry = scores_by_name
-            .entry(name)
-            .or_insert_with(|| (index, 0, read_location_tie_break(read_name_parser, name)));
-        entry.1 += score;
+        let entry = scores_by_name.entry(name).or_insert_with(|| {
+            (
+                index,
+                index,
+                0,
+                read_location_tie_break(read_name_parser, name),
+            )
+        });
+        if entry.0 != index {
+            let a = entry.0;
+            if !codec::pair_first_is_left(
+                records[a].tid(),
+                read_ends[a].unclipped_position,
+                records[a].flags(),
+                records[index].tid(),
+                read_ends[index].unclipped_position,
+                records[index].flags(),
+            ) {
+                entry.1 = index;
+            }
+        }
+        entry.2 += score;
     }
 
     scores_by_name
         .into_values()
         .max_by(|left, right| {
-            left.1
-                .cmp(&right.1)
-                .then_with(|| right.2.cmp(&left.2))
-                .then_with(|| right.0.cmp(&left.0))
+            left.2
+                .cmp(&right.2)
+                .then_with(|| right.3.cmp(&left.3))
+                .then_with(|| right.1.cmp(&left.1))
         })
-        .map(|(index, _, _)| index)
+        .map(|(index, _, _, _)| index)
 }
 
 fn add_duplicate_set(
@@ -4829,6 +5078,12 @@ mod tests {
             compression_level: None,
             reference_sequence: None,
             tmp_dir: None,
+            program_record_id: Some("MarkDuplicates".into()),
+            program_group_name: None,
+            program_group_version: None,
+            program_group_command_line: None,
+            comments: Vec::new(),
+            max_records_in_ram: None,
         }
     }
 
@@ -5250,7 +5505,7 @@ mod tests {
             decode_borrowed_external_pair(b"key", &payload).unwrap();
         assert_eq!(decoded_first.ordinal, 7);
         assert_eq!(decoded_second.ordinal, 19);
-        assert_eq!(decoded_first.quality_score, 30);
+        assert_eq!(decoded_first.quality_score, 16_384 + 30);
         assert_eq!(decoded_second.quality_score, 10);
 
         let mut invalid: Vec<_> = (0..payload.len())
@@ -6007,6 +6262,12 @@ mod optical_hot_path_tests {
             compression_level: None,
             reference_sequence: None,
             tmp_dir: None,
+            program_record_id: Some("MarkDuplicates".into()),
+            program_group_name: None,
+            program_group_version: None,
+            program_group_command_line: None,
+            comments: Vec::new(),
+            max_records_in_ram: None,
         };
         let parser = ReadNameLocationParser::from_config(&config).unwrap();
         let processing = ExternalDuplicateProcessingConfig {
@@ -6031,6 +6292,7 @@ mod optical_hot_path_tests {
                 library_id: lib_id,
                 rg_id,
                 combined_score: 500,
+                first_is_left: true,
                 optical_coords: Some((1101, 100, 100)),
             },
             CompactPairEntry {
@@ -6041,6 +6303,7 @@ mod optical_hot_path_tests {
                 library_id: lib_id,
                 rg_id,
                 combined_score: 500,
+                first_is_left: true,
                 optical_coords: Some((1101, 100, 100)),
             },
         ];
@@ -6218,6 +6481,12 @@ mod optical_hot_path_tests {
             compression_level: None,
             reference_sequence: None,
             tmp_dir: None,
+            program_record_id: Some("MarkDuplicates".into()),
+            program_group_name: None,
+            program_group_version: None,
+            program_group_command_line: None,
+            comments: Vec::new(),
+            max_records_in_ram: None,
         };
         let parser = ReadNameLocationParser::from_config(&config).unwrap();
         let processing = ExternalDuplicateProcessingConfig {

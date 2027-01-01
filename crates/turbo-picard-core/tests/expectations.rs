@@ -268,6 +268,14 @@ fn markduplicates_config_is_visible() {
             tmp_dir: Some(
                 "scratch",
             ),
+            program_record_id: Some(
+                "MarkDuplicates",
+            ),
+            program_group_name: None,
+            program_group_version: None,
+            program_group_command_line: None,
+            comments: [],
+            max_records_in_ram: None,
         }"#]]
     .assert_eq(&format!("{config:#?}"));
 }

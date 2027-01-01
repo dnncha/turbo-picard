@@ -8,26 +8,19 @@ use turbo_picard_core::hts_io;
 
 pub(crate) const BAM_ENC_TO_ASCII: [u8; 16] = *b"=ACMGRSVTWYHKDBN";
 
-/// Maps 4-bit BAM base nibbles directly to `BaseCycleCounts` slot indices:
-/// `0=A`, `1=C`, `2=G`, `3=T`, `4=N/other`.
-pub(crate) const BAM_ENC_TO_BASE_SLOT: [u8; 16] = [
-    4, // =
-    0, // A
-    1, // C
-    4, // M
-    2, // G
-    4, // R
-    4, // S
-    4, // V
-    3, // T
-    4, // W
-    4, // Y
-    4, // H
-    4, // K
-    4, // D
-    4, // B
-    4, // N
-];
+pub(crate) const ASCII_TO_BAM_NIBBLE: [u8; 256] = {
+    let mut table = [0xff_u8; 256];
+    let mut i = 0_u8;
+    while i < 16 {
+        let ch = BAM_ENC_TO_ASCII[i as usize];
+        table[ch as usize] = i;
+        if ch.is_ascii_uppercase() {
+            table[(ch + 32) as usize] = i;
+        }
+        i += 1;
+    }
+    table
+};
 
 const SINGLE_CONTIG_SPLIT_SPAN: usize = 4_000_000;
 pub(crate) const LARGE_CONTIG_SPLIT_SPAN: usize = 8_000_000;
@@ -59,16 +52,29 @@ pub(crate) fn count_mismatches_4bit(
     ref_offset: usize,
     len: usize,
 ) -> u64 {
+    if len == 0 {
+        return 0;
+    }
     let mut mismatches = 0_u64;
-    let ref_slice = &reference[ref_offset..ref_offset + len];
-    for (idx, &ref_base) in ref_slice.iter().enumerate() {
-        let read_base = BAM_ENC_TO_ASCII[usize::from(bam_nibble(encoded, read_offset + idx))];
-        let up_ref = if ref_base.is_ascii_lowercase() {
-            ref_base - 32
-        } else {
-            ref_base
-        };
-        mismatches += u64::from(read_base != up_ref);
+    let mut ref_slice = &reference[ref_offset..ref_offset + len];
+    let mut pos = read_offset;
+    if pos & 1 == 1 {
+        let nib = encoded[pos >> 1] & 0xf;
+        mismatches += u64::from(nib != ASCII_TO_BAM_NIBBLE[usize::from(ref_slice[0])]);
+        ref_slice = &ref_slice[1..];
+        pos += 1;
+    }
+    let byte_start = pos >> 1;
+    let pairs = ref_slice.len() / 2;
+    let enc_pairs = &encoded[byte_start..byte_start + pairs];
+    let (ref_chunks, ref_rem) = ref_slice.as_chunks::<2>();
+    for (&byte, &[r0, r1]) in enc_pairs.iter().zip(ref_chunks) {
+        mismatches += u64::from((byte >> 4) != ASCII_TO_BAM_NIBBLE[usize::from(r0)]);
+        mismatches += u64::from((byte & 0xf) != ASCII_TO_BAM_NIBBLE[usize::from(r1)]);
+    }
+    if let Some(&last_ref) = ref_rem.first() {
+        let nib = encoded[byte_start + pairs] >> 4;
+        mismatches += u64::from(nib != ASCII_TO_BAM_NIBBLE[usize::from(last_ref)]);
     }
     mismatches
 }

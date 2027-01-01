@@ -20,7 +20,7 @@ pub(crate) struct ExternalDecision {
     pub(crate) duplicate_set_index: Option<i32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ExternalBarcodeValues {
     pub primary: Option<Vec<u8>>,
     pub read_one: Option<Vec<u8>>,
@@ -34,6 +34,10 @@ impl ExternalBarcodeValues {
             read_one: None,
             read_two: None,
         }
+    }
+
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.primary.is_none() && self.read_one.is_none() && self.read_two.is_none()
     }
 }
 
@@ -120,22 +124,32 @@ struct ExternalKey<'a> {
     barcode: &'a ExternalBarcodeValues,
 }
 
+pub(crate) fn pair_first_is_left(
+    first_ref: i32,
+    first_pos: i64,
+    first_flags: u16,
+    second_ref: i32,
+    second_pos: i64,
+    second_flags: u16,
+) -> bool {
+    match (first_ref, first_pos).cmp(&(second_ref, second_pos)) {
+        std::cmp::Ordering::Less => true,
+        std::cmp::Ordering::Greater => false,
+        std::cmp::Ordering::Equal => (first_flags & 0x10 == 0) || (second_flags & 0x10 != 0),
+    }
+}
+
 pub(crate) fn external_barcode_values(
     record: &bam::Record,
     config: &MarkDuplicatesConfig,
 ) -> ExternalBarcodeValues {
-    if let Some(tag) = config.barcode_tag.as_deref() {
-        return ExternalBarcodeValues {
-            primary: bam_tag_value(record, tag),
-            read_one: None,
-            read_two: None,
-        };
-    }
-
     let paired = record.flags() & PAIRED_FLAG != 0;
     let first_in_pair = record.flags() & FIRST_IN_PAIR_FLAG != 0;
     ExternalBarcodeValues {
-        primary: None,
+        primary: config
+            .barcode_tag
+            .as_deref()
+            .and_then(|tag| bam_tag_value(record, tag)),
         read_one: (!paired || first_in_pair)
             .then_some(config.read_one_barcode_tag.as_deref())
             .flatten()
@@ -386,8 +400,14 @@ pub(crate) fn compact_pair_key_into(
     second: &PendingMate,
     barcodes_enabled: bool,
 ) -> bool {
-    let first_is_left = (first.reference_id, first.unclipped_position)
-        <= (second.reference_id, second.unclipped_position);
+    let first_is_left = pair_first_is_left(
+        first.reference_id,
+        first.unclipped_position,
+        first.flags,
+        second.reference_id,
+        second.unclipped_position,
+        second.flags,
+    );
     let (left, right) = if first_is_left {
         (first, second)
     } else {
@@ -407,9 +427,17 @@ pub(crate) fn compact_pair_key_into(
     key.push(0);
     if barcodes_enabled {
         let primary = if first.flags & FIRST_IN_PAIR_FLAG != 0 {
-            first.barcode.primary.as_deref()
+            first
+                .barcode
+                .primary
+                .as_deref()
+                .or(second.barcode.primary.as_deref())
         } else if second.flags & FIRST_IN_PAIR_FLAG != 0 {
-            second.barcode.primary.as_deref()
+            second
+                .barcode
+                .primary
+                .as_deref()
+                .or(first.barcode.primary.as_deref())
         } else {
             first
                 .barcode

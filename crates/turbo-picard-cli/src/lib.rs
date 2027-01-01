@@ -2635,59 +2635,75 @@ fn clean_cigar_text(cigar: &str, start: u64, target_len: u64) -> Result<Option<S
     }
     let parsed = parse_cigar_text(cigar)?;
     let reference_end = start.saturating_add(cigar_reference_len_text(&parsed));
-    let read_len = cigar_read_len_text(&parsed);
-    if reference_end > target_len && read_len > 0 {
-        let overhang = reference_end - target_len;
-        if overhang >= read_len {
-            return Ok(Some(format!("{overhang}S")));
-        }
+    if reference_end <= target_len {
+        return Ok(None);
     }
-    let mut ref_pos = start;
-    let mut changed = false;
+    let read_len = cigar_read_len_text(&parsed);
+    let overhang = reference_end - target_len;
+    if read_len > 0 && overhang >= read_len {
+        return Ok(Some(format!("{overhang}S")));
+    }
+    let trailing_s = match parsed.last() {
+        Some(&(len, 'S')) => len,
+        _ => 0,
+    };
+    let keep_query = read_len.saturating_sub(overhang).saturating_sub(trailing_s);
+    let mut remaining = keep_query;
+    let mut kept_query = 0_u64;
     let mut cleaned = Vec::<(u64, char)>::new();
+    let mut trailing_hard = Vec::<(u64, char)>::new();
+    let mut reached_clip = remaining == 0;
     for (len, op) in parsed {
         match op {
-            'M' | '=' | 'X' => {
-                if ref_pos >= target_len {
-                    push_text_cigar(&mut cleaned, len, 'S');
-                    changed = true;
-                } else if ref_pos + len > target_len {
-                    let keep = target_len - ref_pos;
-                    push_text_cigar(&mut cleaned, keep, op);
-                    push_text_cigar(&mut cleaned, len - keep, 'S');
-                    ref_pos += len;
-                    changed = true;
-                } else {
-                    push_text_cigar(&mut cleaned, len, op);
-                    ref_pos += len;
+            'M' | '=' | 'X' | 'I' | 'S' => {
+                if !reached_clip {
+                    let take = len.min(remaining);
+                    if take > 0 {
+                        push_text_cigar(&mut cleaned, take, op);
+                        kept_query += take;
+                        remaining -= take;
+                    }
+                    if remaining == 0 {
+                        reached_clip = true;
+                    }
                 }
             }
             'D' | 'N' => {
-                if ref_pos >= target_len {
-                    changed = true;
-                } else if ref_pos + len > target_len {
-                    push_text_cigar(&mut cleaned, target_len - ref_pos, op);
-                    ref_pos += len;
-                    changed = true;
-                } else {
-                    push_text_cigar(&mut cleaned, len, op);
-                    ref_pos += len;
-                }
-            }
-            'I' => {
-                if ref_pos >= target_len {
-                    push_text_cigar(&mut cleaned, len, 'S');
-                    changed = true;
-                } else {
+                if !reached_clip {
                     push_text_cigar(&mut cleaned, len, op);
                 }
             }
-            'S' | 'H' | 'P' => push_text_cigar(&mut cleaned, len, op),
+            'P' => {
+                if !reached_clip {
+                    push_text_cigar(&mut cleaned, len, op);
+                }
+            }
+            'H' => {
+                if !reached_clip {
+                    push_text_cigar(&mut cleaned, len, op);
+                } else {
+                    push_text_cigar(&mut trailing_hard, len, op);
+                }
+            }
             _ => return Err(format!("malformed CleanSam CIGAR op: {op}")),
         }
     }
-    if !changed {
-        return Ok(None);
+    while let Some(&(len, op)) = cleaned.last() {
+        if matches!(op, 'D' | 'N') {
+            cleaned.pop();
+        } else if op == 'I' {
+            cleaned.pop();
+            kept_query = kept_query.saturating_sub(len);
+        } else {
+            break;
+        }
+    }
+    let clip_len = read_len.saturating_sub(kept_query);
+    if clip_len > 0 {
+        push_text_cigar(&mut cleaned, clip_len, 'S');
+    }
+    for (len, op) in trailing_hard {
+        push_text_cigar(&mut cleaned, len, op);
     }
     let mut text = String::new();
     for (len, op) in cleaned {
@@ -3429,9 +3445,22 @@ fn run_fastqtosam(args: &[String]) -> Result<(), CommandError> {
         return Err("FastqToSam MIN_Q must be less than or equal to MAX_Q".into());
     }
     let compression_level = optional_u32(&args, "COMPRESSION_LEVEL")?.unwrap_or(5);
+    let max_records_in_ram =
+        optional_u32(&args, "MAX_RECORDS_IN_RAM")?.map_or(500_000, |value| value as usize);
+    let tmp_dir = optional_scalar(&args, "TMP_DIR")?
+        .filter(|value| !value.trim().is_empty())
+        .map_or_else(env::temp_dir, std::path::PathBuf::from);
     let create_md5_file = optional_bool(&args, "CREATE_MD5_FILE")?.unwrap_or(false);
     let output_format = output_format_for(&output, "FastqToSam")?;
-    if matches!(output_format, bam::Format::Sam) && quality_format == FastqQualityFormat::Standard {
+    let sort_order = match read_group.sort_order.as_str() {
+        "unsorted" => SortOrder::Unsorted,
+        "coordinate" => SortOrder::Coordinate,
+        _ => SortOrder::QueryName,
+    };
+    if sort_order == SortOrder::Unsorted
+        && matches!(output_format, bam::Format::Sam)
+        && quality_format == FastqQualityFormat::Standard
+    {
         run_fastqtosam_standard_sam(
             &fastq_paths,
             fastq2_paths.as_deref(),
@@ -3441,21 +3470,23 @@ fn run_fastqtosam(args: &[String]) -> Result<(), CommandError> {
         )?;
         return Ok(write_requested_sidecars(&output, create_md5_file, false)?);
     }
-    let mut writer = if matches!(output_format, bam::Format::Sam) {
-        FastqToSamWriter::Sam(BufWriter::with_capacity(
-            1024 * 1024,
-            fs::File::create(&output).map_err(|error| error.to_string())?,
-        ))
-    } else {
-        let writer = hts_io::open_writer(
-            &output,
-            &fastqtosam_header(&read_group),
-            output_format,
-            None,
-            Some(compression_level),
-        )?;
-        FastqToSamWriter::Bam(writer)
-    };
+    let header = fastqtosam_header(&read_group);
+    let mut writer =
+        if sort_order == SortOrder::Unsorted && matches!(output_format, bam::Format::Sam) {
+            FastqToSamWriter::Sam(BufWriter::with_capacity(
+                1024 * 1024,
+                fs::File::create(&output).map_err(|error| error.to_string())?,
+            ))
+        } else {
+            let writer = hts_io::open_writer(
+                &output,
+                &header,
+                output_format,
+                None,
+                Some(compression_level),
+            )?;
+            FastqToSamWriter::Bam(writer)
+        };
     writer.write_header(&read_group)?;
 
     let mut first_readers = fastq_paths
@@ -3477,6 +3508,78 @@ fn run_fastqtosam(args: &[String]) -> Result<(), CommandError> {
     let mut first_record = FastqRecord::default();
     let mut second_record = FastqRecord::default();
     let mut records_written = 0_u64;
+    if sort_order != SortOrder::Unsorted {
+        let mut config = BamExternalSortConfig::new(&tmp_dir);
+        config.prefix = "turbo-picard-fastqtosam".to_string();
+        config.max_records_in_ram = max_records_in_ram.max(1);
+        config.threads = bgzf_threads_for(HtsThreadRole::Reader).unwrap_or(1);
+        let mut sorter = BamExternalSorter::new(header, config)?;
+        let comparator = match sort_order {
+            SortOrder::Coordinate => compare_coordinate,
+            SortOrder::QueryName => compare_queryname,
+            SortOrder::Unsorted => unreachable!(),
+        };
+        loop {
+            if !next_fastq_record_from_readers(
+                &mut first_readers,
+                &mut first_reader_index,
+                &mut first_record,
+            )? {
+                if let Some(readers) = second_readers.as_mut()
+                    && next_fastq_record_from_readers(
+                        readers,
+                        &mut second_reader_index,
+                        &mut second_record,
+                    )?
+                {
+                    return Err("malformed FastqToSam FASTQ2 has more records than FASTQ".into());
+                }
+                break;
+            }
+            if let Some(readers) = second_readers.as_mut() {
+                if !next_fastq_record_from_readers(
+                    readers,
+                    &mut second_reader_index,
+                    &mut second_record,
+                )? {
+                    return Err("malformed FastqToSam FASTQ has more records than FASTQ2".into());
+                }
+                if first_record.name != second_record.name {
+                    return Err(format!(
+                        "malformed FastqToSam paired read names differ: {} vs {}",
+                        first_record.name, second_record.name
+                    )
+                    .into());
+                }
+                sorter.push(
+                    fastq_bam_record(&first_record, 77, &read_group.id, quality_format)?,
+                    comparator,
+                )?;
+                sorter.push(
+                    fastq_bam_record(&second_record, 141, &read_group.id, quality_format)?,
+                    comparator,
+                )?;
+                records_written += 2;
+            } else {
+                sorter.push(
+                    fastq_bam_record(&first_record, 4, &read_group.id, quality_format)?,
+                    comparator,
+                )?;
+                records_written += 1;
+            }
+        }
+        if records_written == 0 && !options.allow_empty_fastq {
+            return Err("malformed FastqToSam empty FASTQ input".into());
+        }
+        let FastqToSamWriter::Bam(bam_writer) = &mut writer else {
+            unreachable!("sorted FastqToSam always writes via BAM/SAM writer");
+        };
+        sorter.finish_ref(comparator, |record| {
+            bam_writer.write(record).map_err(Into::into)
+        })?;
+        drop(writer);
+        return Ok(write_requested_sidecars(&output, create_md5_file, false)?);
+    }
     loop {
         if !next_fastq_record_from_readers(
             &mut first_readers,
@@ -3791,12 +3894,12 @@ fn collect_alignment_with_chart(args: &[String], chart: Option<&str>) -> Result<
                 } else {
                     insert_size_read_group_ref_for_bam_record(record, &read_groups)
                 };
-                let mismatch_bases = alignment_reference_mismatch_bases(
+                let mismatch_info = alignment_reference_mismatch_bases(
                     record,
                     &target_names,
                     local_cache.as_mut(),
                 )?;
-                local_metrics.observe(record, read_group, mismatch_bases);
+                local_metrics.observe(record, read_group, mismatch_info.as_ref());
                 Ok(())
             },
             |_, _| Ok(()),
@@ -3837,9 +3940,9 @@ fn collect_alignment_with_chart(args: &[String], chart: Option<&str>) -> Result<
         } else {
             insert_size_read_group_ref_for_bam_record(&record, &read_groups)
         };
-        let mismatch_bases =
+        let mismatch_info =
             alignment_reference_mismatch_bases(&record, &target_names, reference_cache.as_mut())?;
-        metrics.observe(&record, read_group, mismatch_bases);
+        metrics.observe(&record, read_group, mismatch_info.as_ref());
         observed = observed.saturating_add(1);
         if stop_after > 0 && observed >= stop_after {
             break;
@@ -4833,12 +4936,12 @@ fn run_collectmultiplemetrics_single_pass_with_config(
                         None
                     };
                     if let Some((metrics, cache)) = state.alignment.as_mut() {
-                        let mismatch_bases = alignment_reference_mismatch_bases(
+                        let mismatch_info = alignment_reference_mismatch_bases(
                             record,
                             &target_names,
                             cache.as_mut(),
                         )?;
-                        metrics.observe(record, read_group, mismatch_bases);
+                        metrics.observe(record, read_group, mismatch_info.as_ref());
                     }
                     if let Some((metrics, include_duplicates)) = state.insert_size.as_mut() {
                         metrics.observe(record, *include_duplicates, read_group);
@@ -5015,12 +5118,12 @@ fn run_collectmultiplemetrics_single_pass_with_config(
             };
 
             if let Some((metrics, ..)) = alignment.as_mut() {
-                let mismatch_bases = alignment_reference_mismatch_bases(
+                let mismatch_info = alignment_reference_mismatch_bases(
                     record,
                     &target_names,
                     alignment_reference_cache.as_mut(),
                 )?;
-                metrics.observe(record, read_group, mismatch_bases);
+                metrics.observe(record, read_group, mismatch_info.as_ref());
             }
             if let Some((metrics, _, _, include_duplicates, ..)) = insert_size.as_mut() {
                 metrics.observe(record, *include_duplicates, read_group);
@@ -5245,12 +5348,16 @@ fn run_collectmultiplemetrics_single_pass_with_config(
                         let read_group =
                             insert_size_read_group_for_bam_record(record, read_groups.as_ref());
                         if entry.gates.alignment {
-                            let mismatch_bases = alignment_reference_mismatch_bases_locked(
+                            let mismatch_info = alignment_reference_mismatch_bases_locked(
                                 record,
                                 target_names.as_slice(),
                                 alignment_reference_cache.as_deref(),
                             )?;
-                            alignment_metrics.observe(record, read_group.as_ref(), mismatch_bases);
+                            alignment_metrics.observe(
+                                record,
+                                read_group.as_ref(),
+                                mismatch_info.as_ref(),
+                            );
                         }
                         if entry.gates.insert_size {
                             insert_size_metrics.observe(
@@ -5281,12 +5388,12 @@ fn run_collectmultiplemetrics_single_pass_with_config(
                         let record = &entry.record;
                         let read_group =
                             insert_size_read_group_for_bam_record(record, read_groups.as_ref());
-                        let mismatch_bases = alignment_reference_mismatch_bases_locked(
+                        let mismatch_info = alignment_reference_mismatch_bases_locked(
                             record,
                             target_names.as_slice(),
                             alignment_reference_cache.as_deref(),
                         )?;
-                        metrics.observe(record, read_group.as_ref(), mismatch_bases);
+                        metrics.observe(record, read_group.as_ref(), mismatch_info.as_ref());
                     }
                     Ok(())
                 }));
@@ -5808,6 +5915,10 @@ fn run_collectmultiplemetrics(args: &[String]) -> Result<(), CommandError> {
             &programs,
         );
     }
+    let reference_arg = optional_scalar(&args, "REFERENCE_SEQUENCE")?
+        .map(|value| format!("R={value}"))
+        .into_iter()
+        .collect::<Vec<_>>();
     let stop_after_arg = optional_scalar(&args, "STOP_AFTER")?
         .map(|value| format!("STOP_AFTER={value}"))
         .into_iter()
@@ -5833,6 +5944,7 @@ fn run_collectmultiplemetrics(args: &[String]) -> Result<(), CommandError> {
                     "VALIDATION_STRINGENCY=SILENT".to_string(),
                     "QUIET=true".to_string(),
                 ];
+                child_args.extend(reference_arg.clone());
                 child_args.extend(accumulation_arg.clone());
                 child_args.extend(stop_after_arg.clone());
                 collect_alignment_with_chart(
@@ -5855,6 +5967,7 @@ fn run_collectmultiplemetrics(args: &[String]) -> Result<(), CommandError> {
                     "VALIDATION_STRINGENCY=SILENT".to_string(),
                     "QUIET=true".to_string(),
                 ];
+                child_args.extend(reference_arg.clone());
                 extend_collectmultiplemetrics_extra_arguments(
                     &args,
                     &program,
@@ -5880,6 +5993,7 @@ fn run_collectmultiplemetrics(args: &[String]) -> Result<(), CommandError> {
                     "VALIDATION_STRINGENCY=SILENT".to_string(),
                     "QUIET=true".to_string(),
                 ];
+                child_args.extend(reference_arg.clone());
                 extend_collectmultiplemetrics_extra_arguments(
                     &args,
                     &program,
@@ -5959,6 +6073,7 @@ fn run_collectmultiplemetrics(args: &[String]) -> Result<(), CommandError> {
                     "VALIDATION_STRINGENCY=SILENT".to_string(),
                     "QUIET=true".to_string(),
                 ];
+                child_args.extend(reference_arg.clone());
                 extend_collectmultiplemetrics_extra_arguments(
                     &args,
                     &program,
@@ -5983,6 +6098,7 @@ fn run_collectmultiplemetrics(args: &[String]) -> Result<(), CommandError> {
                     "VALIDATION_STRINGENCY=SILENT".to_string(),
                     "QUIET=true".to_string(),
                 ];
+                child_args.extend(reference_arg.clone());
                 extend_collectmultiplemetrics_extra_arguments(
                     &args,
                     &program,
@@ -6567,7 +6683,7 @@ fn run_bedtointervallist(args: &[String]) -> Result<(), CommandError> {
         drop_missing_contigs,
         keep_length_zero_intervals,
     )?;
-    if sort {
+    if sort || unique {
         intervals.sort_by(|left, right| {
             left.contig_index
                 .cmp(&right.contig_index)
@@ -6577,13 +6693,29 @@ fn run_bedtointervallist(args: &[String]) -> Result<(), CommandError> {
         });
     }
     if unique {
-        intervals.dedup_by(|left, right| {
-            left.contig == right.contig
-                && left.start == right.start
-                && left.end == right.end
-                && left.strand == right.strand
-                && left.name == right.name
-        });
+        let mut merged: Vec<BedInterval> = Vec::with_capacity(intervals.len());
+        for interval in intervals {
+            if let Some(prev) = merged.last_mut()
+                && prev.contig_index == interval.contig_index
+                && interval.start <= prev.end.saturating_add(1)
+            {
+                prev.end = prev.end.max(interval.end);
+                if prev.strand != interval.strand {
+                    prev.strand = "+".to_string();
+                }
+                if !interval.name.is_empty() && interval.name != "." && prev.name != interval.name {
+                    if prev.name.is_empty() || prev.name == "." {
+                        prev.name = interval.name;
+                    } else {
+                        prev.name.push('|');
+                        prev.name.push_str(&interval.name);
+                    }
+                }
+            } else {
+                merged.push(interval);
+            }
+        }
+        intervals = merged;
     }
 
     let mut text = bed_interval_list_header(&dictionary_text, sort);
@@ -7166,17 +7298,42 @@ fn push_sam_aux_tag(record: &mut bam::Record, tag_field: &str) -> Result<(), Str
         b'Z' => record
             .push_aux(tag, Aux::String(value))
             .map_err(|error| error.to_string()),
-        b'i' | b'I' => record
+        b'A' => {
+            let mut bytes = value.as_bytes().iter();
+            let (Some(&ch), None) = (bytes.next(), bytes.next()) else {
+                return Err(format!("malformed RevertSam SAM char tag: {tag_field}"));
+            };
+            record
+                .push_aux(tag, Aux::Char(ch))
+                .map_err(|error| error.to_string())
+        }
+        b'f' => record
             .push_aux(
                 tag,
-                Aux::I32(
+                Aux::Float(
                     value
-                        .parse::<i32>()
-                        .map_err(|_| format!("malformed RevertSam SAM tag: {tag_field}"))?,
+                        .parse::<f32>()
+                        .map_err(|_| format!("malformed RevertSam SAM float tag: {tag_field}"))?,
                 ),
             )
             .map_err(|error| error.to_string()),
-        _ => Ok(()),
+        b'H' => record
+            .push_aux(tag, Aux::HexByteArray(value))
+            .map_err(|error| error.to_string()),
+        b'i' | b'I' => {
+            if let Ok(parsed) = value.parse::<i32>() {
+                record
+                    .push_aux(tag, Aux::I32(parsed))
+                    .map_err(|error| error.to_string())
+            } else if let Ok(parsed) = value.parse::<u32>() {
+                record
+                    .push_aux(tag, Aux::U32(parsed))
+                    .map_err(|error| error.to_string())
+            } else {
+                Err(format!("malformed RevertSam SAM tag: {tag_field}"))
+            }
+        }
+        _ => Err(format!("malformed RevertSam SAM tag: {tag_field}")),
     }
 }
 
@@ -7338,14 +7495,15 @@ fn run_revertsam(args: &[String]) -> Result<(), CommandError> {
         &attributes_to_reverse_complement,
     ) {
         if has_sam_extension(&output) {
-            return Ok(run_revertsam_sam_text(
+            run_revertsam_sam_text(
                 &input,
                 &output,
                 remove_alignment_information,
                 remove_duplicate_information,
                 restore_hardclips,
                 sort_order,
-            )?);
+            )?;
+            return Ok(write_requested_sidecars(&output, create_md5_file, false)?);
         }
         return run_revertsam_sam_text_to_bam(
             &input,
@@ -7493,6 +7651,7 @@ fn try_stream_revertsam(
         compression_level,
     )?;
     let mut last_query_name = Vec::<u8>::new();
+    let mut last_is_second = false;
     let mut have_last_query_name = false;
 
     let mut record = bam::Record::new();
@@ -7513,13 +7672,17 @@ fn try_stream_revertsam(
         )?;
         if sort_order == SortOrder::QueryName {
             let qname = record.qname();
-            if have_last_query_name && last_query_name.as_slice() > qname {
+            let is_second = record.is_paired() && record.is_last_in_template();
+            if have_last_query_name
+                && (last_query_name.as_slice(), last_is_second) > (qname, is_second)
+            {
                 drop(writer);
                 let _ = fs::remove_file(&stream_output);
                 return Ok(None);
             }
             last_query_name.clear();
             last_query_name.extend_from_slice(qname);
+            last_is_second = is_second;
             have_last_query_name = true;
         }
         writer.write(&record).map_err(|error| error.to_string())?;
@@ -7843,6 +8006,7 @@ fn run_replacesamheader(args: &[String]) -> Result<(), CommandError> {
     let output = required_scalar_for(&args, "OUTPUT", "ReplaceSamHeader")?;
     let header_input = required_scalar_for(&args, "HEADER", "ReplaceSamHeader")?;
     let compression_level = optional_u32(&args, "COMPRESSION_LEVEL")?;
+    let create_index = optional_bool(&args, "CREATE_INDEX")?.unwrap_or(false);
     let create_md5_file = optional_bool(&args, "CREATE_MD5_FILE")?.unwrap_or(false);
     let reference = picard_reference(&args)?;
 
@@ -7895,7 +8059,14 @@ fn run_replacesamheader(args: &[String]) -> Result<(), CommandError> {
         writer.write(&record).map_err(|error| error.to_string())?;
     }
     drop(writer);
-    Ok(write_requested_sidecars(&output, create_md5_file, false)?)
+    let should_index = create_index
+        && format == bam::Format::Bam
+        && replacement_sort_order.as_deref() == Some("coordinate");
+    Ok(write_requested_sidecars(
+        &output,
+        create_md5_file,
+        should_index,
+    )?)
 }
 
 fn reject_unsupported_viewsam_args(args: &PicardArgs) -> Result<(), CommandError> {
@@ -8041,14 +8212,18 @@ fn record_overlaps_intervals(
     let Some(interval_filter) = interval_filter else {
         return true;
     };
-    if record.is_unmapped() || record.tid() < 0 || record.pos() < 0 {
+    if record.tid() < 0 || record.pos() < 0 {
         return false;
     }
     let Some(intervals) = interval_filter.get(&record.tid()) else {
         return false;
     };
     let record_start = u64_or_max(record.pos()) + 1;
-    let record_end = u64_or_max(record.cigar().end_pos().max(record.pos() + 1));
+    let record_end = if record.is_unmapped() {
+        record_start
+    } else {
+        u64_or_max(record.cigar().end_pos().max(record.pos() + 1))
+    };
     intervals.iter().any(|(interval_start, interval_end)| {
         record_start <= *interval_end && record_end >= *interval_start
     })
@@ -9950,15 +10125,15 @@ impl AlignmentSummaryCollection {
         &mut self,
         record: &bam::Record,
         read_group: Option<&InsertSizeReadGroup>,
-        mismatch_bases: Option<u64>,
+        mismatch_info: Option<&AlignmentMismatchInfo>,
     ) {
-        self.all_reads.observe(record, mismatch_bases);
+        self.all_reads.observe(record, mismatch_info);
         if self.accumulation == AlignmentAccumulation::Sample {
             if let Some(read_group) = read_group {
                 self.samples
                     .entry(read_group.sample.clone())
                     .or_default()
-                    .observe(record, mismatch_bases);
+                    .observe(record, mismatch_info);
             }
         } else if self.accumulation == AlignmentAccumulation::Library {
             if let Some(read_group) = read_group {
@@ -9969,7 +10144,7 @@ impl AlignmentSummaryCollection {
                         summary: AlignmentSummarySet::default(),
                     })
                     .summary
-                    .observe(record, mismatch_bases);
+                    .observe(record, mismatch_info);
             }
         } else if self.accumulation == AlignmentAccumulation::ReadGroup
             && let Some(read_group) = read_group
@@ -9982,7 +10157,7 @@ impl AlignmentSummaryCollection {
                     summary: AlignmentSummarySet::default(),
                 })
                 .summary
-                .observe(record, mismatch_bases);
+                .observe(record, mismatch_info);
         }
     }
 
@@ -10164,21 +10339,21 @@ impl AlignmentSummarySet {
         self.pair.merge_from(&other.pair);
     }
 
-    fn observe(&mut self, record: &bam::Record, mismatch_bases: Option<u64>) {
+    fn observe(&mut self, record: &bam::Record, mismatch_info: Option<&AlignmentMismatchInfo>) {
         if record.is_secondary() || record.is_supplementary() {
             return;
         }
         if record.is_paired() {
             self.saw_paired = true;
             if record.is_first_in_template() {
-                self.first.observe(record, mismatch_bases);
+                self.first.observe(record, mismatch_info);
             } else if record.is_last_in_template() {
-                self.second.observe(record, mismatch_bases);
+                self.second.observe(record, mismatch_info);
             } else {
-                self.pair_other.observe(record, mismatch_bases);
+                self.pair_other.observe(record, mismatch_info);
             }
         } else {
-            self.unpaired.observe(record, mismatch_bases);
+            self.unpaired.observe(record, mismatch_info);
         }
     }
 
@@ -10339,7 +10514,6 @@ struct AlignmentSummary {
     hard_clip_bases: u64,
     three_prime_soft_clip_bases: u64,
     three_prime_soft_clip_reads: u64,
-    pf_read_lengths: Vec<u64>,
     cycle_no_calls: Vec<u64>,
     total_read_lengths: Vec<u64>,
     aligned_read_lengths: Vec<u64>,
@@ -10386,13 +10560,12 @@ impl AlignmentSummary {
         self.hard_clip_bases += other.hard_clip_bases;
         self.three_prime_soft_clip_bases += other.three_prime_soft_clip_bases;
         self.three_prime_soft_clip_reads += other.three_prime_soft_clip_reads;
-        merge_histogram(&mut self.pf_read_lengths, &other.pf_read_lengths);
         merge_histogram(&mut self.cycle_no_calls, &other.cycle_no_calls);
         merge_histogram(&mut self.total_read_lengths, &other.total_read_lengths);
         merge_histogram(&mut self.aligned_read_lengths, &other.aligned_read_lengths);
     }
 
-    fn observe(&mut self, record: &bam::Record, mismatch_bases: Option<u64>) {
+    fn observe(&mut self, record: &bam::Record, mismatch_info: Option<&AlignmentMismatchInfo>) {
         let read_length = record.seq_len() as u64;
         let raw_cigar = record.raw_cigar();
         let is_reverse = record.is_reverse();
@@ -10405,13 +10578,13 @@ impl AlignmentSummary {
             cigar.read_aligned_length
         };
         self.total_reads += 1;
-        ensure_histogram_len(&mut self.total_read_lengths, usize_or_max(read_length));
-        self.total_read_lengths[usize_or_max(read_length)] += 1;
 
         if record.is_quality_check_failed() {
             return;
         }
 
+        ensure_histogram_len(&mut self.total_read_lengths, usize_or_max(read_length));
+        self.total_read_lengths[usize_or_max(read_length)] += 1;
         self.pf_reads += 1;
         self.pf_read_bases += read_length;
         if is_noise_read(record) {
@@ -10420,13 +10593,23 @@ impl AlignmentSummary {
         let seq = record.seq();
         let encoded = seq.encoded;
         let seq_len = record.seq_len();
-        self.observe_bad_cycle_bases_encoded(encoded, seq_len);
+        self.observe_bad_cycle_bases_encoded(encoded, seq_len, is_reverse);
         if is_adapter_read_encoded(encoded, seq_len, is_unmapped, record.mapq(), is_reverse) {
             self.adapter_reads += 1;
         }
 
         if !is_unmapped {
-            let mismatch_bases = mismatch_bases.unwrap_or_default();
+            let mismatch_bases = mismatch_info.map_or(0, |info| info.count);
+            if let Some(info) = mismatch_info
+                && !info.mismatch_cycles.is_empty()
+            {
+                if let Some(&max_cycle) = info.mismatch_cycles.iter().max() {
+                    ensure_histogram_len(&mut self.cycle_no_calls, max_cycle);
+                }
+                for &cycle in &info.mismatch_cycles {
+                    self.cycle_no_calls[cycle] += 1;
+                }
+            }
             self.pf_reads_aligned += 1;
             self.pf_aligned_bases += aligned_length;
             self.pf_read_aligned_bases += aligned_read_length;
@@ -10487,19 +10670,19 @@ impl AlignmentSummary {
         noise: bool,
     ) {
         self.total_reads += 1;
-        ensure_histogram_len(&mut self.total_read_lengths, usize_or_max(read_length));
-        self.total_read_lengths[usize_or_max(read_length)] += 1;
 
         if flags & 0x200 != 0 {
             return;
         }
 
+        ensure_histogram_len(&mut self.total_read_lengths, usize_or_max(read_length));
+        self.total_read_lengths[usize_or_max(read_length)] += 1;
         self.pf_reads += 1;
         self.pf_read_bases += read_length;
         if noise {
             self.pf_noise_reads += 1;
         }
-        self.observe_bad_cycle_bases(sequence_bases);
+        self.observe_bad_cycle_bases(sequence_bases, flags & 0x10 != 0);
         if is_adapter_read(sequence_bases, flags & 0x4 != 0, mapq, flags & 0x10 != 0) {
             self.adapter_reads += 1;
         }
@@ -10554,50 +10737,56 @@ impl AlignmentSummary {
         }
     }
 
-    fn observe_bad_cycle_bases_encoded(&mut self, encoded: &[u8], seq_len: usize) {
+    fn observe_bad_cycle_bases_encoded(
+        &mut self,
+        encoded: &[u8],
+        seq_len: usize,
+        is_reverse: bool,
+    ) {
         if seq_len == 0 {
             return;
         }
-        ensure_histogram_len(&mut self.pf_read_lengths, seq_len);
-        self.pf_read_lengths[seq_len] += 1;
         if wgs_metrics::has_no_call_read_base(encoded) {
             ensure_histogram_len(&mut self.cycle_no_calls, seq_len - 1);
-            for (index, count) in self.cycle_no_calls.iter_mut().enumerate().take(seq_len) {
+            for index in 0..seq_len {
                 if bam_parallel::bam_nibble(encoded, index) == 0xf {
-                    *count += 1;
+                    let cycle = if is_reverse {
+                        seq_len - 1 - index
+                    } else {
+                        index
+                    };
+                    self.cycle_no_calls[cycle] += 1;
                 }
             }
         }
     }
 
-    fn observe_bad_cycle_bases(&mut self, bases: &[u8]) {
+    fn observe_bad_cycle_bases(&mut self, bases: &[u8], is_reverse: bool) {
         if bases.is_empty() {
             return;
         }
-        ensure_histogram_len(&mut self.pf_read_lengths, bases.len());
-        self.pf_read_lengths[bases.len()] += 1;
-        let last = bases.len() - 1;
-        ensure_histogram_len(&mut self.cycle_no_calls, last);
+        let seq_len = bases.len();
+        ensure_histogram_len(&mut self.cycle_no_calls, seq_len - 1);
         for (index, base) in bases.iter().enumerate() {
             if base.eq_ignore_ascii_case(&b'N') {
-                self.cycle_no_calls[index] += 1;
+                let cycle = if is_reverse {
+                    seq_len - 1 - index
+                } else {
+                    index
+                };
+                self.cycle_no_calls[cycle] += 1;
             }
         }
     }
 
     fn bad_cycles(&self) -> u64 {
-        let mut running = 0_u64;
-        let mut bad = 0_u64;
-        for (index, &count) in self.pf_read_lengths.iter().enumerate().skip(1).rev() {
-            running += count;
-            let cycle = index - 1;
-            if running > 0
-                && self.cycle_no_calls.get(cycle).copied().unwrap_or_default() * 5 >= running * 4
-            {
-                bad += 1;
-            }
+        if self.pf_reads == 0 {
+            return 0;
         }
-        bad
+        self.cycle_no_calls
+            .iter()
+            .filter(|&&count| count * 5 >= self.pf_reads * 4)
+            .count() as u64
     }
 
     fn to_picard_row(
@@ -10609,13 +10798,13 @@ impl AlignmentSummary {
         read_group: Option<&str>,
     ) -> String {
         let mean_read_length = mean_from_histogram(&self.total_read_lengths);
-        let sd_read_length = if self.total_reads < 2 {
+        let sd_read_length = if self.pf_reads < 2 {
             "?".to_string()
         } else {
             format_float(standard_deviation_from_histogram(&self.total_read_lengths))
         };
-        let median_read_length = median_from_histogram(&self.total_read_lengths);
-        let mad_read_length = mad_from_histogram(&self.total_read_lengths, median_read_length);
+        let median_read_length = slice_median_f64(&self.total_read_lengths);
+        let mad_read_length = slice_mad_f64(&self.total_read_lengths, median_read_length);
         let min_read_length = min_from_histogram(&self.total_read_lengths);
         let max_read_length = max_from_histogram(&self.total_read_lengths);
         let mean_aligned_read_length = mean_from_histogram(&self.aligned_read_lengths);
@@ -10636,7 +10825,7 @@ impl AlignmentSummary {
         } else {
             self.pf_reads_aligned
         };
-        let hq_median_mismatches = median_from_histogram(&self.hq_mismatches_by_read);
+        let hq_median_mismatches = slice_median_f64(&self.hq_mismatches_by_read);
 
         format!(
             "{category}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
@@ -10650,14 +10839,14 @@ impl AlignmentSummary {
             self.pf_hq_aligned_reads,
             self.pf_hq_aligned_bases,
             self.pf_hq_aligned_q20_bases,
-            hq_median_mismatches,
+            format_float(hq_median_mismatches),
             format_float(ratio(self.mismatch_bases, self.pf_aligned_bases)),
             format_float(ratio(self.hq_mismatch_bases, self.pf_hq_aligned_bases)),
             format_float(ratio(self.indel_bases, self.pf_aligned_bases)),
             format_float(mean_read_length),
             sd_read_length,
-            median_read_length,
-            mad_read_length,
+            format_float(median_read_length),
+            format_float(mad_read_length),
             min_read_length,
             max_read_length,
             format_float(mean_aligned_read_length),
@@ -10789,7 +10978,7 @@ fn alignment_cigar_summary_raw(raw_cigar: &[u32], is_reverse: bool) -> CigarSumm
             }
             5 => {
                 summary.hard_clip_bases += len;
-                last_soft_clip = 0;
+                continue;
             }
             _ => {
                 last_soft_clip = 0;
@@ -10829,11 +11018,16 @@ fn q20_match_bases_raw(raw_cigar: &[u32], qualities: &[u8]) -> u64 {
     q20
 }
 
+struct AlignmentMismatchInfo {
+    count: u64,
+    mismatch_cycles: Vec<usize>,
+}
+
 fn alignment_reference_mismatch_bases(
     record: &bam::Record,
     target_names: &[String],
     reference_cache: Option<&mut ContigReferenceCache>,
-) -> Result<Option<u64>, String> {
+) -> Result<Option<AlignmentMismatchInfo>, String> {
     let Some(reference_cache) = reference_cache else {
         return Ok(None);
     };
@@ -10852,7 +11046,7 @@ fn alignment_reference_mismatch_bases_locked(
     record: &bam::Record,
     target_names: &[String],
     reference_cache: Option<&Mutex<ContigReferenceCache>>,
-) -> Result<Option<u64>, String> {
+) -> Result<Option<AlignmentMismatchInfo>, String> {
     let Some(reference_cache) = reference_cache else {
         return Ok(None);
     };
@@ -10862,15 +11056,23 @@ fn alignment_reference_mismatch_bases_locked(
     alignment_reference_mismatch_bases(record, target_names, Some(&mut reference_cache))
 }
 
-fn record_reference_mismatch_bases(record: &bam::Record, reference: &[u8]) -> Result<u64, String> {
+fn record_reference_mismatch_bases(
+    record: &bam::Record,
+    reference: &[u8],
+) -> Result<AlignmentMismatchInfo, String> {
     if record.pos() < 0 {
-        return Ok(0);
+        return Ok(AlignmentMismatchInfo {
+            count: 0,
+            mismatch_cycles: Vec::new(),
+        });
     }
     let mut read_offset = 0_usize;
     let mut reference_offset = usize_or_max(record.pos());
     let seq_len = record.seq_len();
     let encoded = record.seq().encoded;
+    let is_reverse = record.is_reverse();
     let mut mismatches = 0_u64;
+    let mut mismatch_cycles = Vec::new();
 
     for &raw in record.raw_cigar() {
         let length = (raw >> 4) as usize;
@@ -10882,13 +11084,30 @@ fn record_reference_mismatch_bases(record: &bam::Record, reference: &[u8]) -> Re
                     .ok_or_else(|| "malformed CollectAlignmentSummaryMetrics CIGAR".to_string())?;
                 let reference_end =
                     collect_alignment_checked_reference_end(reference_offset, length, reference)?;
-                mismatches += bam_parallel::count_mismatches_4bit(
+                let op_mismatches = bam_parallel::count_mismatches_4bit(
                     encoded,
                     read_offset,
                     reference,
                     reference_offset,
                     length,
                 );
+                if op_mismatches > 0 {
+                    for offset in 0..length {
+                        let read_idx = read_offset + offset;
+                        let read_nib = bam_parallel::bam_nibble(encoded, read_idx);
+                        let ref_nib = bam_parallel::ASCII_TO_BAM_NIBBLE
+                            [usize::from(reference[reference_offset + offset])];
+                        if read_nib != ref_nib && read_nib != 0xf {
+                            let cycle = if is_reverse {
+                                seq_len - 1 - read_idx
+                            } else {
+                                read_idx
+                            };
+                            mismatch_cycles.push(cycle);
+                        }
+                    }
+                }
+                mismatches += op_mismatches;
                 read_offset = read_end;
                 reference_offset = reference_end;
             }
@@ -10901,12 +11120,23 @@ fn record_reference_mismatch_bases(record: &bam::Record, reference: &[u8]) -> Re
                     collect_alignment_checked_reference_end(reference_offset, length, reference)?;
             }
             8 => {
-                read_offset = read_offset
+                let read_end = read_offset
                     .checked_add(length)
                     .filter(|end| *end <= seq_len)
                     .ok_or_else(|| "malformed CollectAlignmentSummaryMetrics CIGAR".to_string())?;
                 reference_offset =
                     collect_alignment_checked_reference_end(reference_offset, length, reference)?;
+                for read_idx in read_offset..read_end {
+                    if bam_parallel::bam_nibble(encoded, read_idx) != 0xf {
+                        let cycle = if is_reverse {
+                            seq_len - 1 - read_idx
+                        } else {
+                            read_idx
+                        };
+                        mismatch_cycles.push(cycle);
+                    }
+                }
+                read_offset = read_end;
                 mismatches += length as u64;
             }
             1 | 4 => {
@@ -10923,7 +11153,10 @@ fn record_reference_mismatch_bases(record: &bam::Record, reference: &[u8]) -> Re
         }
     }
 
-    Ok(mismatches)
+    Ok(AlignmentMismatchInfo {
+        count: mismatches,
+        mismatch_cycles,
+    })
 }
 
 fn collect_alignment_checked_reference_end(
@@ -11335,41 +11568,57 @@ fn standard_deviation_from_histogram(histogram: &[u64]) -> f64 {
     variance.sqrt()
 }
 
-fn median_from_histogram(histogram: &[u64]) -> u64 {
-    let total_count = histogram.iter().sum::<u64>();
-    if total_count == 0 {
-        return 0;
+fn slice_median_f64(histogram: &[u64]) -> f64 {
+    let total: u64 = histogram.iter().sum();
+    if total == 0 {
+        return 0.0;
     }
-    let target = (total_count - 1) / 2;
-    let mut seen = 0;
-    for (length, count) in histogram.iter().enumerate() {
+    let lower_target = (total - 1) / 2;
+    let upper_target = total / 2;
+    let mut seen = 0_u64;
+    let mut lower = None;
+    for (value, &count) in histogram.iter().enumerate() {
+        if count == 0 {
+            continue;
+        }
         seen += count;
-        if seen > target {
-            return length as u64;
+        if lower.is_none() && seen > lower_target {
+            lower = Some(value as f64);
+        }
+        if seen > upper_target {
+            let upper = value as f64;
+            return f64::midpoint(lower.unwrap_or(upper), upper);
         }
     }
-    0
+    0.0
 }
 
-fn mad_from_histogram(histogram: &[u64], median: u64) -> u64 {
-    let total_count = histogram.iter().sum::<u64>();
-    if total_count == 0 {
-        return 0;
+fn slice_mad_f64(histogram: &[u64], median: f64) -> f64 {
+    let total: u64 = histogram.iter().sum();
+    if total == 0 {
+        return 0.0;
     }
-    let target = (total_count - 1) / 2;
-    let mut deviations = BTreeMap::<u64, u64>::new();
-    for (length, count) in histogram.iter().enumerate() {
-        let deviation = u64_or_max(length).abs_diff(median);
-        *deviations.entry(deviation).or_default() += count;
-    }
-    let mut seen = 0;
+    let mut deviations = histogram
+        .iter()
+        .enumerate()
+        .filter(|(_, count)| **count > 0)
+        .map(|(value, &count)| ((value as f64 - median).abs(), count))
+        .collect::<Vec<_>>();
+    deviations.sort_by(|left, right| left.0.total_cmp(&right.0));
+    let lower_target = (total - 1) / 2;
+    let upper_target = total / 2;
+    let mut seen = 0_u64;
+    let mut lower = None;
     for (deviation, count) in deviations {
         seen += count;
-        if seen > target {
-            return deviation;
+        if lower.is_none() && seen > lower_target {
+            lower = Some(deviation);
+        }
+        if seen > upper_target {
+            return f64::midpoint(lower.unwrap_or(deviation), deviation);
         }
     }
-    0
+    0.0
 }
 
 fn min_from_histogram(histogram: &[u64]) -> u64 {
@@ -11429,9 +11678,13 @@ impl QualityYieldSummary {
             return;
         }
 
-        let qualities = quality_values(record, use_original_qualities);
         let is_pf = !record.is_quality_check_failed();
-        self.observe_quality_values(&qualities, is_pf, 0, record.seq_len() as u64);
+        let read_length = record.seq_len() as u64;
+        if use_original_qualities && let Some(original) = original_quality_values(record) {
+            self.observe_quality_values(&original, is_pf, 0, read_length);
+        } else {
+            self.observe_quality_values(hts_io::base_qualities(record), is_pf, 0, read_length);
+        }
     }
 
     fn observe_quality_values(
@@ -11473,24 +11726,22 @@ impl QualityYieldSummary {
             return;
         }
 
-        for quality in qualities {
-            let quality = u64::from(quality.saturating_sub(offset));
-            self.total_quality += quality;
-            if quality >= 20 {
-                self.q20_bases += 1;
-            }
-            if quality >= 30 {
-                self.q30_bases += 1;
-            }
-            if is_pf {
-                self.pf_quality += quality;
-                if quality >= 20 {
-                    self.pf_q20_bases += 1;
-                }
-                if quality >= 30 {
-                    self.pf_q30_bases += 1;
-                }
-            }
+        let mut total_q = 0_u64;
+        let mut q20 = 0_u64;
+        let mut q30 = 0_u64;
+        for &raw in qualities {
+            let quality = u64::from(raw.saturating_sub(offset));
+            total_q += quality;
+            q20 += u64::from(quality >= 20);
+            q30 += u64::from(quality >= 30);
+        }
+        self.total_quality += total_q;
+        self.q20_bases += q20;
+        self.q30_bases += q30;
+        if is_pf {
+            self.pf_quality += total_q;
+            self.pf_q20_bases += q20;
+            self.pf_q30_bases += q30;
         }
     }
 
@@ -12053,46 +12304,11 @@ fn het_snp_sensitivity_from_histograms(
     quality_histogram: &[u64],
     sample_size: u32,
 ) -> f64 {
-    let total = depth_histogram.iter().sum::<u64>();
-    if total == 0 {
-        return 0.0;
-    }
-    let called_proportions = het_sensitivity::hs_called_proportions(
-        depth_histogram.len().min(1001),
-        sample_size as usize,
+    het_sensitivity::wgs_het_snp_sensitivity(
+        depth_histogram,
         quality_histogram,
-    );
-    depth_histogram
-        .iter()
-        .enumerate()
-        .map(|(depth, count)| {
-            let detection_probability = het_snp_detection_probability(depth, &called_proportions);
-            detection_probability * *count as f64
-        })
-        .sum::<f64>()
-        / total as f64
-}
-
-fn het_snp_detection_probability(depth: usize, called_proportions: &[f64]) -> f64 {
-    if depth == 0 {
-        return 0.0;
-    }
-    let mut probability = 0.0;
-    let mut alt_probability = 0.5_f64.powi(i32_or_max(depth));
-    for alt_depth in 0..=depth {
-        let Some(called_probability) = called_proportions.get(alt_depth) else {
-            probability += alt_probability;
-            if alt_depth < depth {
-                alt_probability *= (depth - alt_depth) as f64 / (alt_depth + 1) as f64;
-            }
-            continue;
-        };
-        probability += alt_probability * *called_probability;
-        if alt_depth < depth {
-            alt_probability *= (depth - alt_depth) as f64 / (alt_depth + 1) as f64;
-        }
-    }
-    probability
+        sample_size as usize,
+    )
 }
 
 fn het_snp_q(sensitivity_text: &str) -> String {
@@ -12173,7 +12389,7 @@ fn observe_quality_score_distribution_sam_line(
     let rname = fields
         .next()
         .ok_or_else(|| "malformed QualityScoreDistribution SAM record".to_string())?;
-    if aligned_reads_only && rname == b"*" {
+    if aligned_reads_only && (flags & 0x4 != 0 || rname == b"*") {
         return Ok(());
     }
     if pf_reads_only && flags & 0x200 != 0 {
@@ -12225,7 +12441,7 @@ fn observe_quality_score_distribution_values(
     if qualities.is_empty() {
         return;
     }
-    if (include_no_calls || !sequence.contains(&b'N'))
+    if (include_no_calls || !sequence.iter().any(|b| matches!(*b, b'N' | b'n')))
         && let Some(first) = qualities.first().copied()
         && qualities.iter().all(|quality| *quality == first)
     {
@@ -12233,7 +12449,11 @@ fn observe_quality_score_distribution_values(
         return;
     }
     for (index, quality) in qualities.iter().copied().enumerate() {
-        if !include_no_calls && sequence.get(index).is_some_and(|base| *base == b'N') {
+        if !include_no_calls
+            && sequence
+                .get(index)
+                .is_some_and(|base| matches!(*base, b'N' | b'n'))
+        {
             continue;
         }
         counts[quality.saturating_sub(offset) as usize] += 1;
@@ -12302,7 +12522,7 @@ fn observe_base_distribution_by_cycle_sam_line(
     let rname = fields
         .next()
         .ok_or_else(|| "malformed CollectBaseDistributionByCycle SAM record".to_string())?;
-    if aligned_reads_only && rname == b"*" {
+    if aligned_reads_only && (flags & 0x4 != 0 || rname == b"*") {
         return Ok(());
     }
     if pf_reads_only && flags & 0x200 != 0 {
@@ -12318,20 +12538,19 @@ fn observe_base_distribution_by_cycle_sam_line(
         .ok_or_else(|| "malformed CollectBaseDistributionByCycle SAM record".to_string())?;
     let sequence = sam_sequence_bytes(sequence);
     let is_second_end = flags & 0x1 != 0 && flags & 0x80 != 0;
-    let cycle_offset = if is_second_end { sequence.len() } else { 0 };
     let cycles = if is_second_end {
         &mut metrics.second
     } else {
         &mut metrics.first
     };
-    ensure_base_cycle_capacity(cycles, cycle_offset + sequence.len());
+    ensure_base_cycle_capacity(cycles, sequence.len());
     if flags & 0x10 != 0 {
         for (index, base) in sequence.iter().rev().enumerate() {
-            cycles[cycle_offset + index].observe(*base);
+            cycles[index].observe(*base);
         }
     } else {
         for (index, base) in sequence.iter().enumerate() {
-            cycles[cycle_offset + index].observe(*base);
+            cycles[index].observe(*base);
         }
     }
     Ok(())
@@ -12340,6 +12559,7 @@ fn observe_base_distribution_by_cycle_sam_line(
 #[derive(Debug)]
 struct QualityScoreDistributionSummary {
     counts: [u64; 256],
+    lanes: [[u64; 256]; 4],
     original_counts: [u64; 256],
     has_original: bool,
 }
@@ -12348,6 +12568,7 @@ impl Default for QualityScoreDistributionSummary {
     fn default() -> Self {
         Self {
             counts: [0; 256],
+            lanes: [[0; 256]; 4],
             original_counts: [0; 256],
             has_original: false,
         }
@@ -12357,11 +12578,13 @@ impl Default for QualityScoreDistributionSummary {
 impl QualityScoreDistributionSummary {
     fn merge_from(&mut self, other: &Self) {
         self.has_original |= other.has_original;
-        for (dst, src) in self.counts.iter_mut().zip(&other.counts) {
-            *dst += *src;
-        }
-        for (dst, src) in self.original_counts.iter_mut().zip(&other.original_counts) {
-            *dst += *src;
+        for i in 0..256 {
+            self.counts[i] += other.counts[i]
+                + other.lanes[0][i]
+                + other.lanes[1][i]
+                + other.lanes[2][i]
+                + other.lanes[3][i];
+            self.original_counts[i] += other.original_counts[i];
         }
     }
 
@@ -12375,17 +12598,25 @@ impl QualityScoreDistributionSummary {
         if skip_quality_metric_record(record, aligned_reads_only, pf_reads_only) {
             return;
         }
+        let seq_len = record.seq_len();
         let encoded = record.seq().encoded;
         let check_nocalls = !include_no_calls && wgs_metrics::has_no_call_read_base(encoded);
         let qualities = hts_io::base_qualities(record);
         if check_nocalls {
             for (index, &quality) in qualities.iter().enumerate() {
-                if bam_parallel::bam_nibble(encoded, index) != 0xf {
+                if index >= seq_len || bam_parallel::bam_nibble(encoded, index) != 0xf {
                     self.counts[usize::from(quality)] += 1;
                 }
             }
         } else {
-            for &quality in qualities {
+            let (chunks, rem) = qualities.as_chunks::<4>();
+            for &[q0, q1, q2, q3] in chunks {
+                self.lanes[0][usize::from(q0)] += 1;
+                self.lanes[1][usize::from(q1)] += 1;
+                self.lanes[2][usize::from(q2)] += 1;
+                self.lanes[3][usize::from(q3)] += 1;
+            }
+            for &quality in rem {
                 self.counts[usize::from(quality)] += 1;
             }
         }
@@ -12393,7 +12624,7 @@ impl QualityScoreDistributionSummary {
             self.has_original = true;
             if check_nocalls {
                 for (index, quality) in original_qualities.into_iter().enumerate() {
-                    if bam_parallel::bam_nibble(encoded, index) != 0xf {
+                    if index >= seq_len || bam_parallel::bam_nibble(encoded, index) != 0xf {
                         self.original_counts[usize::from(quality)] += 1;
                     }
                 }
@@ -12405,13 +12636,16 @@ impl QualityScoreDistributionSummary {
         }
     }
 
+    fn total_count(&self, quality: usize) -> u64 {
+        self.counts[quality]
+            + self.lanes[0][quality]
+            + self.lanes[1][quality]
+            + self.lanes[2][quality]
+            + self.lanes[3][quality]
+    }
+
     fn to_picard_text(&self) -> String {
-        if self
-            .counts
-            .iter()
-            .chain(&self.original_counts)
-            .all(|count| *count == 0)
-        {
+        if (0..256).all(|q| self.total_count(q) == 0 && self.original_counts[q] == 0) {
             return String::new();
         }
         let mut output = String::from("# QualityScoreDistribution\n");
@@ -12419,7 +12653,7 @@ impl QualityScoreDistributionSummary {
         if self.has_original {
             output.push_str("QUALITY\tCOUNT_OF_Q\tCOUNT_OF_OQ\n");
             for quality in 0_u8..=u8::MAX {
-                let primary = self.counts[quality as usize];
+                let primary = self.total_count(quality as usize);
                 let original = self.original_counts[quality as usize];
                 if primary > 0 || original > 0 {
                     let _ = writeln!(output, "{quality}\t{primary}\t{original}");
@@ -12428,7 +12662,7 @@ impl QualityScoreDistributionSummary {
         } else {
             output.push_str("QUALITY\tCOUNT_OF_Q\n");
             for quality in 0_u8..=u8::MAX {
-                let count = self.counts[quality as usize];
+                let count = self.total_count(quality as usize);
                 if count > 0 {
                     let _ = writeln!(output, "{quality}\t{count}");
                 }
@@ -12446,44 +12680,40 @@ struct BaseDistributionByCycleSummary {
 
 #[derive(Debug, Default, Clone, Copy)]
 struct BaseCycleCounts {
-    a: u64,
-    c: u64,
-    g: u64,
-    t: u64,
-    n: u64,
+    nibbles: [u64; 16],
 }
 
 impl BaseCycleCounts {
-    fn observe_slot(&mut self, slot: usize) {
-        match slot {
-            0 => self.a += 1,
-            1 => self.c += 1,
-            2 => self.g += 1,
-            3 => self.t += 1,
-            _ => self.n += 1,
-        }
+    #[inline]
+    fn observe_nibble(&mut self, nib: u8) {
+        self.nibbles[usize::from(nib & 0xf)] += 1;
     }
 
     fn merge_from(&mut self, other: Self) {
-        self.a += other.a;
-        self.c += other.c;
-        self.g += other.g;
-        self.t += other.t;
-        self.n += other.n;
-    }
-
-    fn observe(&mut self, base: u8) {
-        match base.to_ascii_uppercase() {
-            b'A' => self.a += 1,
-            b'C' => self.c += 1,
-            b'G' => self.g += 1,
-            b'T' => self.t += 1,
-            _ => self.n += 1,
+        for (dst, src) in self.nibbles.iter_mut().zip(other.nibbles) {
+            *dst += src;
         }
     }
 
-    fn total(self) -> u64 {
-        self.a + self.c + self.g + self.t + self.n
+    fn observe(&mut self, base: u8) {
+        let nib = match base.to_ascii_uppercase() {
+            b'A' => 1,
+            b'C' => 2,
+            b'G' => 4,
+            b'T' => 8,
+            _ => 15,
+        };
+        self.nibbles[nib] += 1;
+    }
+
+    fn folded(self) -> (u64, u64, u64, u64, u64) {
+        let adenine = self.nibbles[1];
+        let cytosine = self.nibbles[2];
+        let guanine = self.nibbles[4];
+        let thymine = self.nibbles[8];
+        let total: u64 = self.nibbles.iter().sum();
+        let no_call = total - (adenine + cytosine + guanine + thymine);
+        (adenine, cytosine, guanine, thymine, no_call)
     }
 }
 
@@ -12516,39 +12746,38 @@ impl BaseDistributionByCycleSummary {
             return;
         }
         let len = record.seq_len();
+        if len == 0 {
+            return;
+        }
         let encoded = record.seq().encoded;
         let is_second_end = record.is_paired() && record.is_last_in_template();
-        let cycle_offset = if is_second_end { len } else { 0 };
         let cycles = if is_second_end {
             &mut self.second
         } else {
             &mut self.first
         };
-        ensure_base_cycle_capacity(cycles, cycle_offset + len);
+        ensure_base_cycle_capacity(cycles, len);
+        let dst = &mut cycles[..len];
+        let pairs = len / 2;
         if record.is_reverse() {
-            for index in 0..len {
-                let nib = bam_parallel::bam_nibble(encoded, len - 1 - index);
-                cycles[cycle_offset + index].observe_slot(usize::from(
-                    bam_parallel::BAM_ENC_TO_BASE_SLOT[usize::from(nib)],
-                ));
+            let mut out = 0_usize;
+            if !len.is_multiple_of(2) {
+                dst[0].observe_nibble(encoded[pairs] >> 4);
+                out = 1;
+            }
+            for &byte in encoded[..pairs].iter().rev() {
+                dst[out].observe_nibble(byte & 0xf);
+                dst[out + 1].observe_nibble(byte >> 4);
+                out += 2;
             }
         } else {
-            let pairs = len / 2;
-            let dst = &mut cycles[cycle_offset..cycle_offset + len];
             for (pair_idx, &byte) in encoded.iter().take(pairs).enumerate() {
                 let c = pair_idx * 2;
-                dst[c].observe_slot(usize::from(
-                    bam_parallel::BAM_ENC_TO_BASE_SLOT[usize::from((byte >> 4) & 0xf)],
-                ));
-                dst[c + 1].observe_slot(usize::from(
-                    bam_parallel::BAM_ENC_TO_BASE_SLOT[usize::from(byte & 0xf)],
-                ));
+                dst[c].observe_nibble(byte >> 4);
+                dst[c + 1].observe_nibble(byte & 0xf);
             }
             if !len.is_multiple_of(2) {
-                let nib = (encoded[pairs] >> 4) & 0xf;
-                dst[len - 1].observe_slot(usize::from(
-                    bam_parallel::BAM_ENC_TO_BASE_SLOT[usize::from(nib)],
-                ));
+                dst[len - 1].observe_nibble(encoded[pairs] >> 4);
             }
         }
     }
@@ -12557,27 +12786,33 @@ impl BaseDistributionByCycleSummary {
         let mut output = String::new();
         output.push_str("## METRICS CLASS\tpicard.analysis.BaseDistributionByCycleMetrics\n");
         output.push_str("READ_END\tCYCLE\tPCT_A\tPCT_C\tPCT_G\tPCT_T\tPCT_N\n");
-        write_base_distribution_read_end(&mut output, 1, &self.first);
-        write_base_distribution_read_end(&mut output, 2, &self.second);
+        write_base_distribution_read_end(&mut output, 1, &self.first, 0);
+        write_base_distribution_read_end(&mut output, 2, &self.second, self.first.len());
         output
     }
 }
 
-fn write_base_distribution_read_end(output: &mut String, read_end: u8, cycles: &[BaseCycleCounts]) {
+fn write_base_distribution_read_end(
+    output: &mut String,
+    read_end: u8,
+    cycles: &[BaseCycleCounts],
+    cycle_offset: usize,
+) {
     for (index, counts) in cycles.iter().enumerate() {
-        let total = counts.total();
+        let (adenine, cytosine, guanine, thymine, no_call) = counts.folded();
+        let total = adenine + cytosine + guanine + thymine + no_call;
         if total == 0 {
             continue;
         }
         let _ = writeln!(
             output,
             "{read_end}\t{}\t{}\t{}\t{}\t{}\t{}",
-            index + 1,
-            format_float(percent(counts.a, total)),
-            format_float(percent(counts.c, total)),
-            format_float(percent(counts.g, total)),
-            format_float(percent(counts.t, total)),
-            format_float(percent(counts.n, total)),
+            cycle_offset + index + 1,
+            format_float(percent(adenine, total)),
+            format_float(percent(cytosine, total)),
+            format_float(percent(guanine, total)),
+            format_float(percent(thymine, total)),
+            format_float(percent(no_call, total)),
         );
     }
 }
@@ -12639,6 +12874,7 @@ struct GcBiasMetricsSummary {
     unique_bases_by_gc: [u64; 101],
     unique_errors_by_gc: [u64; 101],
     reference_path: String,
+    active_tid: Option<i32>,
     active_contig: Option<String>,
     active_sequence: Vec<u8>,
     active_gc_by_start: Vec<u8>,
@@ -12699,6 +12935,7 @@ impl GcBiasMetricsSummary {
             unique_bases_by_gc: [0; 101],
             unique_errors_by_gc: [0; 101],
             reference_path: reference_path.to_string(),
+            active_tid: None,
             active_contig: None,
             active_sequence: Vec::new(),
             active_gc_by_start: Vec::new(),
@@ -12727,6 +12964,7 @@ impl GcBiasMetricsSummary {
             unique_bases_by_gc: [0; 101],
             unique_errors_by_gc: [0; 101],
             reference_path: self.reference_path.clone(),
+            active_tid: None,
             active_contig: None,
             active_sequence: Vec::new(),
             active_gc_by_start: Vec::new(),
@@ -12750,6 +12988,7 @@ impl GcBiasMetricsSummary {
     }
 
     fn clear_active(&mut self) {
+        self.active_tid = None;
         self.active_contig = None;
         self.active_entry = None;
         self.active_gc = None;
@@ -12851,9 +13090,20 @@ impl GcBiasMetricsSummary {
                 self.ensure_contig(contig, window_size)?;
                 (&self.active_sequence, &self.active_gc_by_start)
             }
-        } else if let Some(shared) = self.shared.clone() {
-            let contig = &target_names[tid_idx];
-            self.ensure_contig_shared(tid_idx, contig, window_size, &shared)?;
+        } else if self.shared.is_some() {
+            if self.active_tid != Some(record.tid())
+                || self.active_entry.is_none()
+                || self.active_gc.is_none()
+            {
+                let shared = Arc::clone(
+                    self.shared
+                        .as_ref()
+                        .ok_or_else(|| "shared GC cache missing".to_string())?,
+                );
+                let contig = &target_names[tid_idx];
+                self.ensure_contig_shared(tid_idx, contig, window_size, &shared)?;
+                self.active_tid = Some(record.tid());
+            }
             let entry = self
                 .active_entry
                 .as_deref()
@@ -12961,9 +13211,56 @@ impl GcBiasMetricsSummary {
         let Some(gc) = gc_at_start(&self.active_gc_by_start, usize_or_max(start)) else {
             return Ok(());
         };
+        let mut bases = 0_u64;
+        let mut errors = 0_u64;
+        if let Some(seq_bytes) = fields.nth(3) {
+            let seq = sam_sequence_bytes(seq_bytes);
+            bases = seq.len() as u64;
+            if let Ok(pos0) = usize::try_from(pos - 1) {
+                let mut read_offset = 0_usize;
+                let mut ref_offset = pos0;
+                let mut num = 0_usize;
+                for &b in cigar {
+                    if b.is_ascii_digit() {
+                        num = num.saturating_mul(10).saturating_add(usize::from(b - b'0'));
+                    } else {
+                        match b {
+                            b'M' | b'=' | b'X' => {
+                                let end_read = read_offset.saturating_add(num);
+                                let end_ref = ref_offset.saturating_add(num);
+                                if end_read <= seq.len() && end_ref <= self.active_sequence.len() {
+                                    for (&rb, &refb) in seq[read_offset..end_read]
+                                        .iter()
+                                        .zip(&self.active_sequence[ref_offset..end_ref])
+                                    {
+                                        if !rb.eq_ignore_ascii_case(&refb) {
+                                            errors += 1;
+                                        }
+                                    }
+                                }
+                                read_offset = end_read;
+                                ref_offset = end_ref;
+                            }
+                            b'I' | b'S' => {
+                                read_offset = read_offset.saturating_add(num);
+                            }
+                            b'D' | b'N' => {
+                                ref_offset = ref_offset.saturating_add(num);
+                            }
+                            _ => {}
+                        }
+                        num = 0;
+                    }
+                }
+            }
+        }
         self.read_starts[gc] += 1;
+        self.bases_by_gc[gc] += bases;
+        self.errors_by_gc[gc] += errors;
         if self.emit_unique && !is_duplicate {
             self.unique_read_starts[gc] += 1;
+            self.unique_bases_by_gc[gc] += bases;
+            self.unique_errors_by_gc[gc] += errors;
         }
         Ok(())
     }
@@ -13384,7 +13681,7 @@ fn observe_mean_quality_by_cycle_sam_line(
     let rname = fields
         .next()
         .ok_or_else(|| "malformed MeanQualityByCycle SAM record".to_string())?;
-    if aligned_reads_only && rname == b"*" {
+    if aligned_reads_only && (flags & 0x4 != 0 || rname == b"*") {
         return Ok(());
     }
     if pf_reads_only && flags & 0x200 != 0 {
@@ -14092,11 +14389,7 @@ impl InsertSizeSummary {
         {
             return false;
         }
-        let orientation = insert_size_orientation(
-            record.is_reverse(),
-            record.is_mate_reverse(),
-            record.insert_size(),
-        );
+        let orientation = insert_size_orientation_for_record(record);
         self.record_size(orientation, record.insert_size().unsigned_abs());
         true
     }
@@ -14189,6 +14482,25 @@ impl InsertSizeSummary {
 
     fn total_count(&self) -> u64 {
         self.histograms.values().map(histogram_total_count).sum()
+    }
+}
+
+fn insert_size_orientation_for_record(record: &bam::Record) -> InsertSizeOrientation {
+    let read_reverse = record.is_reverse();
+    let mate_reverse = record.is_mate_reverse();
+    if read_reverse == mate_reverse {
+        return InsertSizeOrientation::Tandem;
+    }
+    if read_reverse && record.mpos() >= 0 {
+        let ref_span = raw_cigar_ref_span(record.raw_cigar());
+        let neg_five_prime = record.pos() + ref_span - 1;
+        if record.mpos() <= neg_five_prime {
+            InsertSizeOrientation::Fr
+        } else {
+            InsertSizeOrientation::Rf
+        }
+    } else {
+        insert_size_orientation(read_reverse, mate_reverse, record.insert_size())
     }
 }
 
@@ -14422,13 +14734,6 @@ fn skip_quality_metric_record(
         || record.is_supplementary()
         || (aligned_reads_only && record.is_unmapped())
         || (pf_reads_only && record.is_quality_check_failed())
-}
-
-fn quality_values(record: &bam::Record, use_original_qualities: bool) -> Vec<u8> {
-    if use_original_qualities && let Some(qualities) = original_quality_values(record) {
-        return qualities;
-    }
-    hts_io::base_qualities(record).to_vec()
 }
 
 fn original_quality_values(record: &bam::Record) -> Option<Vec<u8>> {
@@ -14746,13 +15051,15 @@ fn detect_fastqtosam_quality_format(
     allow_and_ignore_empty_lines: bool,
 ) -> Result<FastqQualityFormat, String> {
     let mut saw_quality = false;
-    let mut saw_standard_only_quality = false;
+    let mut saw_below_59 = false;
+    let mut saw_59_to_63 = false;
     for fastq in fastq_paths {
         scan_fastqtosam_quality_file(
             fastq,
             allow_and_ignore_empty_lines,
             &mut saw_quality,
-            &mut saw_standard_only_quality,
+            &mut saw_below_59,
+            &mut saw_59_to_63,
         )?;
     }
     if let Some(fastq2_paths) = fastq2_paths {
@@ -14761,13 +15068,16 @@ fn detect_fastqtosam_quality_format(
                 fastq2,
                 allow_and_ignore_empty_lines,
                 &mut saw_quality,
-                &mut saw_standard_only_quality,
+                &mut saw_below_59,
+                &mut saw_59_to_63,
             )?;
         }
     }
 
-    if !saw_quality || saw_standard_only_quality {
+    if !saw_quality || saw_below_59 {
         Ok(FastqQualityFormat::Standard)
+    } else if saw_59_to_63 {
+        Ok(FastqQualityFormat::Solexa)
     } else {
         Ok(FastqQualityFormat::Illumina)
     }
@@ -14777,7 +15087,8 @@ fn scan_fastqtosam_quality_file(
     path: &str,
     allow_and_ignore_empty_lines: bool,
     saw_quality: &mut bool,
-    saw_standard_only_quality: &mut bool,
+    saw_below_59: &mut bool,
+    saw_59_to_63: &mut bool,
 ) -> Result<(), String> {
     let file = fs::File::open(path).map_err(|error| error.to_string())?;
     let mut reader = if has_gzip_extension(path) {
@@ -14806,8 +15117,12 @@ fn scan_fastqtosam_quality_file(
         if !qualities.is_empty() {
             *saw_quality = true;
         }
-        if qualities.iter().any(|quality| *quality < 64) {
-            *saw_standard_only_quality = true;
+        for &quality in &qualities {
+            if quality < 59 {
+                *saw_below_59 = true;
+            } else if quality < 64 {
+                *saw_59_to_63 = true;
+            }
         }
     }
 }
@@ -15002,7 +15317,13 @@ fn decode_fastq_quality(quality: u8, format: FastqQualityFormat) -> Result<u8, S
             .checked_sub(64)
             .ok_or_else(|| "malformed FastqToSam quality below encoding offset".to_string()),
         FastqQualityFormat::Solexa => {
+            if quality < 59 {
+                return Err("malformed FastqToSam quality below encoding offset".to_string());
+            }
             let solexa = i16::from(quality) - 64;
+            if solexa < 0 {
+                return Ok(0);
+            }
             let phred = 10.0 * (1.0 + 10_f64.powf(f64::from(solexa) / 10.0)).log10();
             let rounded = phred.round();
             if !(0.0..=f64::from(u8::MAX)).contains(&rounded) {
@@ -16529,8 +16850,9 @@ fn apply_samtofastq_clipping(
     let Some(mut point) = clip_point else {
         return;
     };
-    if point < clipping.minimum_length {
-        point = sequence.len().min(clipping.minimum_length);
+    let min_point = clipping.minimum_length.saturating_add(1);
+    if point < min_point {
+        point = min_point;
     }
     if point == 0 || point > sequence.len() || point > qualities.len() {
         return;
@@ -16924,69 +17246,83 @@ fn clean_sam_record(record: &mut bam::Record, target_lengths: &[u64]) -> Result<
         })
         .sum();
     let reference_end = start.saturating_add(reference_span);
+    if reference_end <= target_len {
+        return Ok(());
+    }
     let read_len = record.seq_len() as u64;
-    if reference_end > target_len && read_len > 0 {
-        let overhang = reference_end - target_len;
-        if overhang >= read_len {
-            let cigar = CigarString(vec![Cigar::SoftClip(u32_or_max(overhang))]);
-            record.set_cigar(Some(&cigar));
-            return Ok(());
-        }
+    let overhang = reference_end - target_len;
+    if read_len > 0 && overhang >= read_len {
+        let cigar = CigarString(vec![Cigar::SoftClip(u32_or_max(overhang))]);
+        record.set_cigar(Some(&cigar));
+        return Ok(());
     }
 
-    let mut ref_pos = start;
-    let mut changed = false;
+    let ops: Vec<Cigar> = record.cigar().iter().copied().collect();
+    let trailing_s = match ops.last() {
+        Some(&Cigar::SoftClip(len)) => u64::from(len),
+        _ => 0,
+    };
+    let keep_query = read_len.saturating_sub(overhang).saturating_sub(trailing_s);
+    let mut remaining = keep_query;
+    let mut kept_query = 0_u64;
     let mut cleaned = Vec::<Cigar>::new();
-    for cigar in record.cigar().iter().copied() {
+    let mut trailing_hard = Vec::<Cigar>::new();
+    let mut reached_clip = remaining == 0;
+    for cigar in ops {
         let len = u64::from(cigar.len());
         match cigar {
-            Cigar::Match(_) | Cigar::Equal(_) | Cigar::Diff(_) => {
-                if ref_pos >= target_len {
-                    push_merged_cigar(&mut cleaned, Cigar::SoftClip(u32_or_max(len)));
-                    changed = true;
-                } else if ref_pos + len > target_len {
-                    let keep = u32_or_max(target_len - ref_pos);
-                    let clip = u32_or_max(len - u64::from(keep));
-                    push_merged_cigar(&mut cleaned, cigar_with_len(cigar, keep));
-                    push_merged_cigar(&mut cleaned, Cigar::SoftClip(clip));
-                    ref_pos += len;
-                    changed = true;
-                } else {
-                    push_merged_cigar(&mut cleaned, cigar);
-                    ref_pos += len;
+            Cigar::Match(_)
+            | Cigar::Equal(_)
+            | Cigar::Diff(_)
+            | Cigar::Ins(_)
+            | Cigar::SoftClip(_) => {
+                if !reached_clip {
+                    let take = len.min(remaining);
+                    if take > 0 {
+                        push_merged_cigar(&mut cleaned, cigar_with_len(cigar, u32_or_max(take)));
+                        kept_query += take;
+                        remaining -= take;
+                    }
+                    if remaining == 0 {
+                        reached_clip = true;
+                    }
                 }
             }
-            Cigar::Del(_) | Cigar::RefSkip(_) => {
-                if ref_pos >= target_len {
-                    changed = true;
-                } else if ref_pos + len > target_len {
-                    let keep = u32_or_max(target_len - ref_pos);
-                    push_merged_cigar(&mut cleaned, cigar_with_len(cigar, keep));
-                    ref_pos += len;
-                    changed = true;
-                } else {
-                    push_merged_cigar(&mut cleaned, cigar);
-                    ref_pos += len;
-                }
-            }
-            Cigar::Ins(_) => {
-                if ref_pos >= target_len {
-                    push_merged_cigar(&mut cleaned, Cigar::SoftClip(u32_or_max(len)));
-                    changed = true;
-                } else {
+            Cigar::Del(_) | Cigar::RefSkip(_) | Cigar::Pad(_) => {
+                if !reached_clip {
                     push_merged_cigar(&mut cleaned, cigar);
                 }
             }
-            Cigar::SoftClip(_) | Cigar::HardClip(_) | Cigar::Pad(_) => {
-                push_merged_cigar(&mut cleaned, cigar);
+            Cigar::HardClip(_) => {
+                if !reached_clip {
+                    push_merged_cigar(&mut cleaned, cigar);
+                } else {
+                    push_merged_cigar(&mut trailing_hard, cigar);
+                }
             }
         }
     }
-
-    if changed {
-        let cigar = CigarString(cleaned);
-        record.set_cigar(Some(&cigar));
+    while let Some(&last) = cleaned.last() {
+        match last {
+            Cigar::Del(_) | Cigar::RefSkip(_) => {
+                cleaned.pop();
+            }
+            Cigar::Ins(len) => {
+                cleaned.pop();
+                kept_query = kept_query.saturating_sub(u64::from(len));
+            }
+            _ => break,
+        }
     }
+    let clip_len = read_len.saturating_sub(kept_query);
+    if clip_len > 0 {
+        push_merged_cigar(&mut cleaned, Cigar::SoftClip(u32_or_max(clip_len)));
+    }
+    for cigar in trailing_hard {
+        push_merged_cigar(&mut cleaned, cigar);
+    }
+    let cigar = CigarString(cleaned);
+    record.set_cigar(Some(&cigar));
     Ok(())
 }
 
@@ -17626,6 +17962,7 @@ fn set_nm_md_uq_tags(
     let tid = usize_or_max(record.tid());
     let read_bases = record.seq();
     let qualities = hts_io::base_qualities(record);
+    let has_qualities = !qualities.is_empty();
     let mut read_offset = 0usize;
     let mut ref_offset = usize_or_max(record.pos());
     let mut nm = 0i32;
@@ -17726,11 +18063,17 @@ fn set_nm_md_uq_tags(
                 .map_err(|error| error.to_string())?;
         }
     }
-    if uq_present {
-        replace_aux_i32(record, b"UQ", uq)?;
-    } else {
+    if has_qualities {
+        if uq_present {
+            replace_aux_i32(record, b"UQ", uq)?;
+        } else {
+            record
+                .push_aux_unchecked(b"UQ", Aux::I32(uq))
+                .map_err(|error| error.to_string())?;
+        }
+    } else if uq_present {
         record
-            .push_aux_unchecked(b"UQ", Aux::I32(uq))
+            .remove_aux(b"UQ")
             .map_err(|error| error.to_string())?;
     }
     Ok(())
@@ -17802,15 +18145,28 @@ fn write_fixed_mate_group(
         && !records[0].is_supplementary()
         && !records[1].is_supplementary()
     {
-        fix_mate_pair_by_index(records, 0, 1, add_mate_cigar)?;
-        writer
-            .write(&records[0])
-            .map_err(|error| error.to_string())?;
-        writer
-            .write(&records[1])
-            .map_err(|error| error.to_string())?;
-        records.clear();
-        return Ok(());
+        if records[0].is_first_in_template() && records[1].is_last_in_template() {
+            fix_mate_pair_by_index(records, 0, 1, add_mate_cigar)?;
+            writer
+                .write(&records[0])
+                .map_err(|error| error.to_string())?;
+            writer
+                .write(&records[1])
+                .map_err(|error| error.to_string())?;
+            records.clear();
+            return Ok(());
+        }
+        if records[0].is_last_in_template() && records[1].is_first_in_template() {
+            fix_mate_pair_by_index(records, 1, 0, add_mate_cigar)?;
+            writer
+                .write(&records[0])
+                .map_err(|error| error.to_string())?;
+            writer
+                .write(&records[1])
+                .map_err(|error| error.to_string())?;
+            records.clear();
+            return Ok(());
+        }
     }
 
     for record in drain_fixed_mate_group(records, add_mate_cigar, ignore_missing_mates)? {
@@ -18201,6 +18557,7 @@ struct MergePlan {
 struct MergeInputPlan {
     path: String,
     read_group_renames: BTreeMap<String, String>,
+    program_group_renames: BTreeMap<String, String>,
     is_sorted: bool,
 }
 
@@ -18224,7 +18581,7 @@ fn build_merge_plan(
     drop(first_reader);
 
     let mut input_plans = Vec::with_capacity(inputs.len());
-    for input in inputs {
+    for (index, input) in inputs.iter().enumerate() {
         let mut reader =
             open_bam_reader_with_reference(input, reference).map_err(|error| error.clone())?;
         let header_text = String::from_utf8_lossy(reader.header().as_bytes()).into_owned();
@@ -18233,7 +18590,11 @@ fn build_merge_plan(
                 "unsupported MergeSamFiles input with different sequence dictionary",
             ));
         }
-        let read_group_renames = header_builder.observe_input_header(&header_text);
+        let (read_group_renames, program_group_renames) = if index == 0 {
+            (BTreeMap::new(), BTreeMap::new())
+        } else {
+            header_builder.observe_input_header(&header_text)
+        };
         let is_sorted = if assume_sorted {
             true
         } else {
@@ -18242,6 +18603,7 @@ fn build_merge_plan(
         input_plans.push(MergeInputPlan {
             path: input.clone(),
             read_group_renames,
+            program_group_renames,
             is_sorted,
         });
     }
@@ -18269,6 +18631,7 @@ fn stream_merge_records(
                 continue;
             }
             rewrite_record_read_group(&mut record, &input.read_group_renames)?;
+            rewrite_record_program_group(&mut record, &input.program_group_renames)?;
             emit(record.clone())?;
         }
     }
@@ -18339,6 +18702,7 @@ fn write_kway_merged_records(
             &mut readers[input_index],
             &mut slots[input_index],
             &input_plans[input_index].read_group_renames,
+            &input_plans[input_index].program_group_renames,
             interval_filter,
         )? {
             heads[input_index] = Some(input_index);
@@ -18360,6 +18724,7 @@ fn write_kway_merged_records(
             &mut readers[input_index],
             &mut slots[input_index],
             &input_plans[input_index].read_group_renames,
+            &input_plans[input_index].program_group_renames,
             interval_filter,
         )? {
             serials[input_index] = next_serial;
@@ -18380,9 +18745,13 @@ fn read_next_merge_record_into(
     reader: &mut bam::Reader,
     record: &mut bam::Record,
     read_group_renames: &BTreeMap<String, String>,
+    program_group_renames: &BTreeMap<String, String>,
     interval_filter: Option<&BTreeMap<i32, Vec<(u64, u64)>>>,
 ) -> Result<bool, String> {
-    if read_group_renames.is_empty() && interval_filter.is_none() {
+    if read_group_renames.is_empty()
+        && program_group_renames.is_empty()
+        && interval_filter.is_none()
+    {
         return match reader.read(record) {
             Some(Ok(())) => Ok(true),
             Some(Err(error)) => Err(error.to_string()),
@@ -18397,6 +18766,7 @@ fn read_next_merge_record_into(
                     continue;
                 }
                 rewrite_record_read_group(record, read_group_renames)?;
+                rewrite_record_program_group(record, program_group_renames)?;
                 return Ok(true);
             }
             Some(Err(error)) => return Err(error.to_string()),
@@ -18408,6 +18778,7 @@ fn read_next_merge_record_into(
 struct MergeHeaderBuilder {
     lines: Vec<String>,
     seen_read_groups: BTreeMap<String, String>,
+    seen_program_groups: BTreeMap<String, String>,
 }
 
 impl MergeHeaderBuilder {
@@ -18415,6 +18786,7 @@ impl MergeHeaderBuilder {
         let mut lines = Vec::new();
         let mut seen_hd = false;
         let mut seen_read_groups = BTreeMap::new();
+        let mut seen_program_groups = BTreeMap::new();
 
         for line in first_header_text.lines() {
             if line.is_empty() {
@@ -18428,6 +18800,10 @@ impl MergeHeaderBuilder {
                     && let Some(id) = read_group_id(line)
                 {
                     seen_read_groups.insert(id, line.to_string());
+                } else if line.starts_with("@PG\t")
+                    && let Some(id) = read_group_id(line)
+                {
+                    seen_program_groups.insert(id, line.to_string());
                 }
                 lines.push(line.to_string());
             }
@@ -18440,11 +18816,15 @@ impl MergeHeaderBuilder {
         Self {
             lines,
             seen_read_groups,
+            seen_program_groups,
         }
     }
 
-    fn observe_input_header(&mut self, header_text: &str) -> BTreeMap<String, String> {
-        let mut renames = BTreeMap::new();
+    fn observe_input_header(
+        &mut self,
+        header_text: &str,
+    ) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+        let mut rg_renames = BTreeMap::new();
         for line in header_text.lines().filter(|line| line.starts_with("@RG\t")) {
             let Some(id) = read_group_id(line) else {
                 continue;
@@ -18453,23 +18833,53 @@ impl MergeHeaderBuilder {
                 if existing == line {
                     continue;
                 }
-                let new_id = self.unique_read_group_id(&id);
-                let renamed_line = replace_read_group_id(line, &new_id);
+                let new_id = Self::unique_id(&self.seen_read_groups, &id);
+                let renamed_line = replace_header_id(line, &new_id);
                 self.lines.push(renamed_line.clone());
                 self.seen_read_groups.insert(new_id.clone(), renamed_line);
-                renames.insert(id, new_id);
+                rg_renames.insert(id, new_id);
             } else {
                 self.lines.push(line.to_string());
                 self.seen_read_groups.insert(id, line.to_string());
             }
         }
-        renames
+
+        let mut pg_renames = BTreeMap::new();
+        for line in header_text.lines().filter(|line| line.starts_with("@PG\t")) {
+            let Some(id) = read_group_id(line) else {
+                continue;
+            };
+            let adjusted_line = replace_header_pp(line, &pg_renames);
+            if let Some(existing) = self.seen_program_groups.get(&id) {
+                if existing == &adjusted_line {
+                    continue;
+                }
+                let new_id = Self::unique_id(&self.seen_program_groups, &id);
+                let renamed_line = replace_header_id(&adjusted_line, &new_id);
+                self.lines.push(renamed_line.clone());
+                self.seen_program_groups
+                    .insert(new_id.clone(), renamed_line);
+                pg_renames.insert(id, new_id);
+            } else {
+                self.lines.push(adjusted_line.clone());
+                self.seen_program_groups.insert(id, adjusted_line);
+            }
+        }
+
+        for line in header_text
+            .lines()
+            .filter(|line| line.starts_with("@CO\t") || *line == "@CO")
+        {
+            self.lines.push(line.to_string());
+        }
+
+        (rg_renames, pg_renames)
     }
 
-    fn unique_read_group_id(&self, id: &str) -> String {
+    fn unique_id(seen: &BTreeMap<String, String>, id: &str) -> String {
         for suffix in 1u64.. {
             let candidate = format!("{id}.{suffix}");
-            if !self.seen_read_groups.contains_key(&candidate) {
+            if !seen.contains_key(&candidate) {
                 return candidate;
             }
         }
@@ -18541,7 +18951,7 @@ fn read_group_id(line: &str) -> Option<String> {
         .find_map(|field| field.strip_prefix("ID:").map(ToString::to_string))
 }
 
-fn replace_read_group_id(line: &str, new_id: &str) -> String {
+fn replace_header_id(line: &str, new_id: &str) -> String {
     line.split('\t')
         .map(|field| {
             if field.starts_with("ID:") {
@@ -18554,10 +18964,31 @@ fn replace_read_group_id(line: &str, new_id: &str) -> String {
         .join("\t")
 }
 
+fn replace_header_pp(line: &str, renames: &BTreeMap<String, String>) -> String {
+    if renames.is_empty() {
+        return line.to_string();
+    }
+    line.split('\t')
+        .map(|field| {
+            if let Some(old_pp) = field.strip_prefix("PP:")
+                && let Some(new_pp) = renames.get(old_pp)
+            {
+                format!("PP:{new_pp}")
+            } else {
+                field.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\t")
+}
+
 fn rewrite_record_read_group(
     record: &mut bam::Record,
     renames: &BTreeMap<String, String>,
 ) -> Result<(), String> {
+    if renames.is_empty() {
+        return Ok(());
+    }
     let Ok(Aux::String(old_id)) = record.aux(b"RG") else {
         return Ok(());
     };
@@ -18569,6 +19000,27 @@ fn rewrite_record_read_group(
         .map_err(|error| error.to_string())?;
     record
         .push_aux(b"RG", Aux::String(new_id))
+        .map_err(|error| error.to_string())
+}
+
+fn rewrite_record_program_group(
+    record: &mut bam::Record,
+    renames: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    if renames.is_empty() {
+        return Ok(());
+    }
+    let Ok(Aux::String(old_id)) = record.aux(b"PG") else {
+        return Ok(());
+    };
+    let Some(new_id) = renames.get(old_id) else {
+        return Ok(());
+    };
+    record
+        .remove_aux(b"PG")
+        .map_err(|error| error.to_string())?;
+    record
+        .push_aux(b"PG", Aux::String(new_id))
         .map_err(|error| error.to_string())
 }
 
@@ -19161,6 +19613,7 @@ mod tests {
             unique_bases_by_gc: [0; 101],
             unique_errors_by_gc: [0; 101],
             reference_path: String::new(),
+            active_tid: None,
             active_contig: None,
             active_sequence: Vec::new(),
             active_gc_by_start: Vec::new(),

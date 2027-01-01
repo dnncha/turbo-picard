@@ -134,3 +134,68 @@ if present:
     raise SystemExit(f"unexpected LiftoverVcf sidecars: {present}")
 print("LiftoverVcf runtime sidecar behavior matches Picard")
 PY
+
+cat > "$workdir/non_identity.vcf" <<'VCF'
+##fileformat=VCFv4.2
+##contig=<ID=chr1,length=100>
+##FILTER=<ID=LowQual,Description="Low quality">
+##INFO=<ID=DP,Number=1,Type=Integer,Description="Depth">
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO
+chr1	10	.	A	G	50	PASS	DP=20
+chr1	80	.	A	G	50	LowQual	DP=5
+VCF
+
+cat > "$workdir/target.fa" <<'FASTA'
+>chr2
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+FASTA
+
+cat > "$workdir/target.dict" <<'DICT'
+@HD	VN:1.6
+@SQ	SN:chr2	LN:100
+DICT
+
+cat > "$workdir/shift.chain" <<'CHAIN'
+chain 1000 chr1 100 + 0 50 chr2 100 + 20 70 1
+50
+CHAIN
+
+cargo run -q -p turbo-picard-cli --bin picard -- \
+  LiftoverVcf \
+  "I=$workdir/non_identity.vcf" \
+  "O=$workdir/turbo-shift.vcf" \
+  "CHAIN=$workdir/shift.chain" \
+  "REJECT=$workdir/turbo-shift-reject.vcf" \
+  "R=$workdir/target.fa" \
+  VALIDATION_STRINGENCY=SILENT \
+  QUIET=true
+
+"${conda_runner[@]}" run -p "$conda_prefix" picard LiftoverVcf \
+  "I=$workdir/non_identity.vcf" \
+  "O=$workdir/picard-shift.vcf" \
+  "CHAIN=$workdir/shift.chain" \
+  "REJECT=$workdir/picard-shift-reject.vcf" \
+  "R=$workdir/target.fa" \
+  VALIDATION_STRINGENCY=SILENT \
+  QUIET=true
+
+python3 - "$workdir/turbo-shift.vcf" "$workdir/picard-shift.vcf" "$workdir/turbo-shift-reject.vcf" "$workdir/picard-shift-reject.vcf" <<'PY'
+import sys
+turbo, picard, turbo_reject, picard_reject = sys.argv[1:]
+
+def records(path):
+    with open(path, encoding="utf-8") as handle:
+        return [line.rstrip("\n") for line in handle if not line.startswith("#")]
+
+def contigs(path):
+    with open(path, encoding="utf-8") as handle:
+        return [line.rstrip("\n") for line in handle if line.startswith("##contig=<")]
+
+if records(turbo) != records(picard):
+    raise SystemExit(f"LiftoverVcf non-identity lifted records differ:\nturbo={records(turbo)}\npicard={records(picard)}")
+if records(turbo_reject) != records(picard_reject):
+    raise SystemExit(f"LiftoverVcf non-identity reject records differ:\nturbo={records(turbo_reject)}\npicard={records(picard_reject)}")
+if contigs(turbo_reject) != contigs(picard_reject):
+    raise SystemExit(f"LiftoverVcf reject contig headers differ:\nturbo={contigs(turbo_reject)}\npicard={contigs(picard_reject)}")
+print("LiftoverVcf non-identity chain and reject preservation match Picard")
+PY

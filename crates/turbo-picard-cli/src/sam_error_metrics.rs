@@ -1354,6 +1354,9 @@ fn run_sequential(
                     &mut processed_loci,
                 );
                 if hit_limit {
+                    for store in stores.iter_mut() {
+                        store.finalize_read_groups(&state.rg_names);
+                    }
                     return Ok(());
                 }
             }
@@ -1375,6 +1378,9 @@ fn run_sequential(
             stores,
             &mut processed_loci,
         ) {
+            for store in stores.iter_mut() {
+                store.finalize_read_groups(&state.rg_names);
+            }
             return Ok(());
         }
         state.push_record(&record, config, cur_intervals);
@@ -2085,6 +2091,8 @@ fn evaluate_locus(
                 {
                     return Some(mate_base);
                 }
+            } else {
+                return None;
             }
         }
         for &op in ops {
@@ -2879,7 +2887,19 @@ fn load_intervals(
         .filter_map(|(i, (name, _))| i32::try_from(i).ok().map(|tid| (name.as_str(), tid)))
         .collect();
     let file = File::open(path).map_err(|e| e.to_string())?;
-    let reader: Box<dyn BufRead> = if path.to_ascii_lowercase().ends_with(".gz") {
+    let path_ref = Path::new(path);
+    let is_gz = path_ref
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gz"));
+    let is_bed = path_ref
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("bed"))
+        || (is_gz
+            && path_ref
+                .file_stem()
+                .and_then(|stem| Path::new(stem).extension())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("bed")));
+    let reader: Box<dyn BufRead> = if is_gz {
         Box::new(BufReader::new(GzDecoder::new(file)))
     } else {
         Box::new(BufReader::new(file))
@@ -2899,14 +2919,18 @@ fn load_intervals(
         let Some(&tid) = name_to_tid.get(cols[0]) else {
             continue;
         };
-        let start1 = cols[1]
+        let start = cols[1]
             .parse::<i64>()
             .map_err(|_| format!("invalid interval start: {}", cols[1]))?;
-        let end1 = cols[2]
+        let end = cols[2]
             .parse::<i64>()
             .map_err(|_| format!("invalid interval end: {}", cols[2]))?;
-        let s0 = (start1 - 1).max(0);
-        let e0 = (end1 - 1).max(s0);
+        let s0 = if is_bed {
+            start.max(0)
+        } else {
+            (start - 1).max(0)
+        };
+        let e0 = (end - 1).max(s0);
         per_tid.entry(tid).or_default().push((s0, e0));
     }
 

@@ -57,11 +57,11 @@ pub(crate) fn run_validatesamfile(args: &[String]) -> Result<ValidateSamFileStat
         None => None,
     };
 
-    let mut report = if has_sam_extension(&input)
+    let report = if has_sam_extension(&input)
         && mode == ValidateSamMode::Summary
         && reference_by_name.is_none()
     {
-        validate_sam_summary_sam_text(&input, skip_mate_validation)?
+        validate_sam_summary_sam_text(&input, skip_mate_validation, mode, max_output, &ignored)?
     } else {
         let mut reader = open_bam_reader_for_validate_sam_file(&input, reference.as_deref())
             .map_err(|error| error.clone())?;
@@ -69,12 +69,11 @@ pub(crate) fn run_validatesamfile(args: &[String]) -> Result<ValidateSamFileStat
             &mut reader,
             skip_mate_validation,
             reference_by_name.as_ref(),
+            mode,
+            max_output,
+            &ignored,
         )?
     };
-    for key in ignored {
-        report.counts.remove(&key);
-        report.details.retain(|detail| detail.key != key);
-    }
     match mode {
         ValidateSamMode::Summary => write_validate_sam_summary(output.as_deref(), &report.counts)?,
         ValidateSamMode::Verbose => {
@@ -135,15 +134,31 @@ fn reject_unsupported_validatesamfile_args(args: &PicardArgs) -> Result<(), Comm
     Ok(())
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct ValidateSamReport {
     counts: BTreeMap<String, u64>,
     details: Vec<ValidateSamDetail>,
+    ignored: BTreeSet<String>,
+    collect_details: bool,
+    max_details: usize,
+}
+
+impl ValidateSamReport {
+    fn new(mode: ValidateSamMode, max_output: Option<u32>, ignored: &BTreeSet<String>) -> Self {
+        let collect_details = mode == ValidateSamMode::Verbose;
+        let max_details = max_output.map_or(100, |v| v as usize).saturating_add(1);
+        Self {
+            counts: BTreeMap::new(),
+            details: Vec::new(),
+            ignored: ignored.clone(),
+            collect_details,
+            max_details,
+        }
+    }
 }
 
 #[derive(Debug)]
 struct ValidateSamDetail {
-    key: String,
     line: String,
 }
 
@@ -157,6 +172,9 @@ fn validate_sam_summary(
     reader: &mut bam::Reader,
     skip_mate_validation: bool,
     reference_by_name: Option<&BTreeMap<String, Vec<u8>>>,
+    mode: ValidateSamMode,
+    max_output: Option<u32>,
+    ignored: &BTreeSet<String>,
 ) -> Result<ValidateSamReport, CommandError> {
     let header_text = String::from_utf8_lossy(reader.header().as_bytes()).to_string();
     let read_groups = read_group_platforms(&header_text);
@@ -177,7 +195,7 @@ fn validate_sam_summary(
             .map(|name| references.get(name).map(Vec::as_slice))
             .collect::<Vec<_>>()
     });
-    let mut report = ValidateSamReport::default();
+    let mut report = ValidateSamReport::new(mode, max_output, ignored);
     let mut pending_mates = BTreeMap::<Vec<u8>, ValidateSamMate>::new();
 
     if target_count == 0 {
@@ -262,13 +280,16 @@ fn validate_sam_summary(
 fn validate_sam_summary_sam_text(
     input: &str,
     skip_mate_validation: bool,
+    mode: ValidateSamMode,
+    max_output: Option<u32>,
+    ignored: &BTreeSet<String>,
 ) -> Result<ValidateSamReport, CommandError> {
     let file = fs::File::open(input).map_err(|error| error.to_string())?;
     let mut reader = BufReader::with_capacity(1024 * 1024, file);
     let mut line = Vec::new();
     let mut target_count = 0_u32;
     let mut structure = sam_structure::Structure::default();
-    let mut report = ValidateSamReport::default();
+    let mut report = ValidateSamReport::new(mode, max_output, ignored);
     let mut pending_mates = BTreeMap::<Vec<u8>, ValidateSamMate>::new();
     let mut read_groups = BTreeMap::<String, bool>::new();
     let mut record_number = 0_u64;
@@ -448,7 +469,7 @@ fn validate_sam_record_summary_sam_line(
         ),
     }
 
-    if rname != b"*" {
+    if flags & 0x4 == 0 && rname != b"*" {
         if target_count == 0 {
             add_validate_issue(
                 report,
@@ -541,18 +562,10 @@ fn validate_sam_mate_summary_sam_line(
         pos,
         mtid,
         mpos: pnext,
+        flags,
     };
     if let Some(pending) = pending_mates.remove(&qname) {
-        if !pending.is_reciprocal_with(&mate) {
-            add_validate_issue(
-                report,
-                "ERROR:MATE_NOT_FOUND",
-                format!(
-                    "ERROR::MATE_NOT_FOUND:Read name {}, Mate not found for paired read",
-                    String::from_utf8_lossy(&qname)
-                ),
-            );
-        }
+        validate_mate_pair(&pending, &mate, &String::from_utf8_lossy(&qname), report);
     } else {
         pending_mates.insert(qname, mate);
     }
@@ -565,6 +578,7 @@ struct ValidateSamMate {
     pos: i64,
     mtid: i32,
     mpos: i64,
+    flags: u16,
 }
 
 impl ValidateSamMate {
@@ -574,14 +588,83 @@ impl ValidateSamMate {
             pos: record.pos(),
             mtid: record.mtid(),
             mpos: record.mpos(),
+            flags: record.flags(),
         }
     }
+}
 
-    fn is_reciprocal_with(&self, mate: &Self) -> bool {
-        self.mtid == mate.tid
-            && self.mpos == mate.pos
-            && mate.mtid == self.tid
-            && mate.mpos == self.pos
+fn validate_mate_pair(
+    first: &ValidateSamMate,
+    second: &ValidateSamMate,
+    read_name: &str,
+    report: &mut ValidateSamReport,
+) {
+    let first_r1 = first.flags & 0x40 != 0;
+    let first_r2 = first.flags & 0x80 != 0;
+    let second_r1 = second.flags & 0x40 != 0;
+    let second_r2 = second.flags & 0x80 != 0;
+    if (first_r1 && second_r1) || (first_r2 && second_r2) {
+        add_validate_issue(
+            report,
+            "ERROR:MATES_ARE_SAME_END",
+            format!(
+                "ERROR::MATES_ARE_SAME_END:Read name {read_name}, Both mates are marked as same end"
+            ),
+        );
+    }
+    if first.mtid != second.tid {
+        add_validate_issue(
+            report,
+            "ERROR:MISMATCH_MATE_REF_INDEX",
+            format!(
+                "ERROR::MISMATCH_MATE_REF_INDEX:Read name {read_name}, Mate reference index does not match"
+            ),
+        );
+    }
+    if second.mtid != first.tid {
+        add_validate_issue(
+            report,
+            "ERROR:MISMATCH_MATE_REF_INDEX",
+            format!(
+                "ERROR::MISMATCH_MATE_REF_INDEX:Read name {read_name}, Mate reference index does not match"
+            ),
+        );
+    }
+    if first.mpos != second.pos {
+        add_validate_issue(
+            report,
+            "ERROR:MISMATCH_MATE_ALIGNMENT_START",
+            format!(
+                "ERROR::MISMATCH_MATE_ALIGNMENT_START:Read name {read_name}, Mate alignment does not match alignment start of mate"
+            ),
+        );
+    }
+    if second.mpos != first.pos {
+        add_validate_issue(
+            report,
+            "ERROR:MISMATCH_MATE_ALIGNMENT_START",
+            format!(
+                "ERROR::MISMATCH_MATE_ALIGNMENT_START:Read name {read_name}, Mate alignment does not match alignment start of mate"
+            ),
+        );
+    }
+    if (first.flags & 0x20 != 0) != (second.flags & 0x10 != 0) {
+        add_validate_issue(
+            report,
+            "ERROR:MISMATCH_FLAG_MATE_NEG_STRAND",
+            format!(
+                "ERROR::MISMATCH_FLAG_MATE_NEG_STRAND:Read name {read_name}, Mate negative strand flag does not match read negative strand flag of mate"
+            ),
+        );
+    }
+    if (second.flags & 0x20 != 0) != (first.flags & 0x10 != 0) {
+        add_validate_issue(
+            report,
+            "ERROR:MISMATCH_FLAG_MATE_NEG_STRAND",
+            format!(
+                "ERROR::MISMATCH_FLAG_MATE_NEG_STRAND:Read name {read_name}, Mate negative strand flag does not match read negative strand flag of mate"
+            ),
+        );
     }
 }
 
@@ -596,16 +679,7 @@ fn validate_sam_mate_summary(
     let qname = record.qname().to_vec();
     let mate = ValidateSamMate::from_record(record);
     if let Some(pending) = pending_mates.remove(&qname) {
-        if !pending.is_reciprocal_with(&mate) {
-            add_validate_issue(
-                report,
-                "ERROR:MATE_NOT_FOUND",
-                format!(
-                    "ERROR::MATE_NOT_FOUND:Read name {}, Mate not found for paired read",
-                    validate_qname(record)
-                ),
-            );
-        }
+        validate_mate_pair(&pending, &mate, &validate_qname(record), report);
     } else {
         pending_mates.insert(qname, mate);
     }
@@ -827,14 +901,19 @@ fn validate_qname(record: &bam::Record) -> String {
 }
 
 fn add_validate_issue(report: &mut ValidateSamReport, key: &str, detail: String) {
+    if report.ignored.contains(key) {
+        return;
+    }
     add_validate_count(report, key);
-    report.details.push(ValidateSamDetail {
-        key: key.to_string(),
-        line: detail,
-    });
+    if report.collect_details && report.details.len() < report.max_details {
+        report.details.push(ValidateSamDetail { line: detail });
+    }
 }
 
 fn add_validate_count(report: &mut ValidateSamReport, key: &str) {
+    if report.ignored.contains(key) {
+        return;
+    }
     *report.counts.entry(key.to_string()).or_default() += 1;
 }
 
@@ -958,8 +1037,14 @@ mod tests {
         )
         .expect("fixture is written");
 
-        let report = validate_sam_summary_sam_text(path.to_str().unwrap(), true)
-            .expect("validation completes");
+        let report = validate_sam_summary_sam_text(
+            path.to_str().unwrap(),
+            true,
+            ValidateSamMode::Summary,
+            None,
+            &BTreeSet::new(),
+        )
+        .expect("validation completes");
 
         assert_eq!(
             report.counts.get("ERROR:MISSING_PLATFORM_VALUE").copied(),

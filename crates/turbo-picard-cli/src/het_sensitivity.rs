@@ -490,52 +490,6 @@ pub(crate) fn wgs_het_snp_sensitivity(
     sensitivity
 }
 
-pub(crate) fn hs_called_proportions(
-    iterations: usize,
-    sample_size: usize,
-    quality_histogram: &[u64],
-) -> Vec<f64> {
-    if sample_size == 0 || iterations == 0 {
-        return vec![0.0; iterations];
-    }
-    let last_non_zero = quality_histogram
-        .iter()
-        .rposition(|count| *count > 0)
-        .map_or(1, |index| index + 1);
-    let histogram = &quality_histogram[..last_non_zero];
-    let max = histogram.iter().copied().max().unwrap_or(0) as f64;
-    let probs = if max == 0.0 {
-        vec![1.0]
-    } else {
-        histogram.iter().map(|count| *count as f64 / max).collect()
-    };
-
-    let thresholds = (0..iterations)
-        .map(|depth| 10.0 * (depth as f64 * 2.0_f64.log10() + 3.0))
-        .collect::<Vec<_>>();
-    let mut called_counts = vec![0_usize; iterations];
-
-    let needed_draws = sample_size.saturating_mul(iterations);
-    let mut index = 0_usize;
-    let mut sum = 0_u32;
-    for_each_roulette_draw(&probs, needed_draws, |bin| {
-        if f64::from(sum) >= thresholds[index] {
-            called_counts[index] += 1;
-        }
-        sum = sum.saturating_add(u32::from(bin));
-        index += 1;
-        if index == iterations {
-            index = 0;
-            sum = 0;
-        }
-    });
-
-    called_counts
-        .into_iter()
-        .map(|count| count as f64 / sample_size as f64)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

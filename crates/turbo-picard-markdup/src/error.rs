@@ -75,6 +75,10 @@ pub enum MarkDuplicatesError {
         "MarkDuplicates input that is not coordinate sorted would need more than {budget_bytes} bytes in memory (half the available memory); delegating to Picard"
     )]
     InMemoryPlanTooLarge { budget_bytes: u64 },
+    #[error(
+        "multi-input query-grouped MarkDuplicates is not supported natively; delegating to Picard"
+    )]
+    UnsupportedQueryGroupedMultiInput,
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]

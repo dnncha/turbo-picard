@@ -85,7 +85,8 @@ impl From<MarkDuplicatesError> for CommandError {
     fn from(error: MarkDuplicatesError) -> Self {
         match error {
             MarkDuplicatesError::UnsupportedInputFormat(_)
-            | MarkDuplicatesError::InMemoryPlanTooLarge { .. } => {
+            | MarkDuplicatesError::InMemoryPlanTooLarge { .. }
+            | MarkDuplicatesError::UnsupportedQueryGroupedMultiInput => {
                 Self::Unsupported(error.to_string())
             }
             MarkDuplicatesError::HtsIo(inner) => inner.into(),

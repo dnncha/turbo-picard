@@ -32,6 +32,12 @@ pub struct MarkDuplicatesConfig {
     pub compression_level: Option<u32>,
     pub reference_sequence: Option<String>,
     pub tmp_dir: Option<String>,
+    pub program_record_id: Option<String>,
+    pub program_group_name: Option<String>,
+    pub program_group_version: Option<String>,
+    pub program_group_command_line: Option<String>,
+    pub comments: Vec<String>,
+    pub max_records_in_ram: Option<u32>,
 }
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
@@ -87,6 +93,16 @@ impl MarkDuplicatesConfig {
             tmp_dir: args
                 .get("TMP_DIR")
                 .and_then(|values| values.last().cloned()),
+            program_record_id: match optional_scalar(args, "PROGRAM_RECORD_ID")? {
+                Some(value) if value.eq_ignore_ascii_case("null") => None,
+                Some(value) => Some(value),
+                None => Some("MarkDuplicates".to_string()),
+            },
+            program_group_name: optional_scalar(args, "PROGRAM_GROUP_NAME")?,
+            program_group_version: optional_scalar(args, "PROGRAM_GROUP_VERSION")?,
+            program_group_command_line: optional_scalar(args, "PROGRAM_GROUP_COMMAND_LINE")?,
+            comments: args.get("COMMENT").cloned().unwrap_or_default(),
+            max_records_in_ram: optional_u32(args, "MAX_RECORDS_IN_RAM")?,
         })
     }
 }

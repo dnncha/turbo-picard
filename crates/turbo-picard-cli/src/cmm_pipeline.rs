@@ -151,7 +151,7 @@ impl CmmRecordGates {
             quality_yield: plan.quality_yield
                 && (!secondary || yield_scope.include_secondary)
                 && (!supplementary || yield_scope.include_supplemental),
-            gc_bias: plan.gc_bias && !secondary && !supplementary && !unmapped,
+            gc_bias: plan.gc_bias,
             wgs: plan.wgs && !unmapped && !secondary,
         }
     }
@@ -596,7 +596,7 @@ mod tests {
         assert!(!unmapped_gates.base_distribution);
         assert!(!unmapped_gates.quality_distribution);
         assert!(!unmapped_gates.mean_quality);
-        assert!(!unmapped_gates.gc_bias);
+        assert!(unmapped_gates.gc_bias);
         assert!(!unmapped_gates.wgs);
 
         let qc_failed = record_with_flags(0x200);
@@ -719,10 +719,19 @@ mod tests {
 
         let observed = Arc::new(AtomicUsize::new(0));
         let observed_ref = Arc::clone(&observed);
-        let pool = CmmWorkerPool::new(vec![Box::new(move |batch| {
-            observed_ref.fetch_add(batch.len(), Ordering::Relaxed);
-            Ok(())
-        })]);
+        let pool = CmmWorkerPool::with_plan(
+            vec![(
+                "test",
+                Box::new(move |batch| {
+                    observed_ref.fetch_add(batch.len(), Ordering::Relaxed);
+                    Ok(())
+                }),
+            )],
+            CmmPlan {
+                gc_bias: false,
+                ..CmmPlan::ALL
+            },
+        );
 
         pool.run_parallel_bam_pass(reader, 0, false, false, false, false)
             .expect("cmm parallel run succeeds");

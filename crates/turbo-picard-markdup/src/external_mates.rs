@@ -886,6 +886,12 @@ mod tests {
             compression_level: None,
             reference_sequence: None,
             tmp_dir: None,
+            program_record_id: Some("MarkDuplicates".into()),
+            program_group_name: None,
+            program_group_version: None,
+            program_group_command_line: None,
+            comments: Vec::new(),
+            max_records_in_ram: None,
         };
         let tmp = tempdir().unwrap();
         let mut qnames = ExternalSorter::new(ExternalSortConfig::new(tmp.path())).unwrap();
