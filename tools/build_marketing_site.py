@@ -44,14 +44,14 @@ PAGES = [
     (
         "solutions/sequencing-qc/",
         "Faster Picard CollectWgsMetrics & QC in Rust | Turbo Picard",
-        "Run Picard CollectWgsMetrics, CollectMultipleMetrics, CollectHsMetrics, and CollectRnaSeqMetrics in Rust\u2014up to 26x-47x faster with 11x less RAM and parity.",
+        "Run Picard CollectWgsMetrics, CollectMultipleMetrics, CollectHsMetrics, and CollectRnaSeqMetrics in Rust: 26x-47x faster with 11x less RAM and parity.",
         "Faster Picard CollectWgsMetrics and CollectMultipleMetrics",
         "qc",
     ),
     (
         "solutions/bam-sorting/",
         "Faster Picard SortSam & MergeSamFiles in Rust | Turbo Picard",
-        "Speed up Picard SortSam and MergeSamFiles with parallel Rust external sorting and k-way merges\u20144.3x-6.6x faster with bounded scratch disk and Picard parity.",
+        "Speed up Picard SortSam and MergeSamFiles with parallel Rust external sorting and k-way merges: 4.3x-6.6x faster with bounded scratch disk and Picard parity.",
         "Picard SortSam and MergeSamFiles in Rust: bounded BAM sorting",
         "sorting",
     ),
@@ -167,8 +167,20 @@ def code(text: str, label: str = "Shell", *, multiple: bool = False) -> str:
 
 
 def command_catalogue(matrix: dict[str, Any]) -> str:
+    def order_key(entry: dict[str, Any]) -> tuple[int, str]:
+        name, status = entry["name"], entry["status"]
+        if name in UTILITIES:
+            rank = 2
+        elif status == "native":
+            rank = 0
+        elif status == "partial-native":
+            rank = 1
+        else:
+            rank = 3
+        return (rank, name.lower())
+
     cards: list[str] = []
-    for c in matrix["commands"]:
+    for c in sorted(matrix["commands"], key=order_key):
         name, status = c["name"], c["status"]
         kind = "utility" if name in UTILITIES else status
         badge = (
@@ -191,7 +203,7 @@ def command_catalogue(matrix: dict[str, Any]) -> str:
                 f'<a href="{REPO}/blob/v{{{{VERSION}}}}/{esc(c["parity_script"])}">Read the parity test ↗</a>'
             )
         for href, label in COMMAND_GUIDE_LINKS.get(name, []):
-            detail_links.append(f'<a href="{esc(href)}">{esc(label)} →</a>')
+            detail_links.append(f'<a href="{esc(href)}">{esc(label)}</a>')
         links_html = " · ".join(detail_links)
         cards.append(
             f'<article class="command-row" id="{esc(name)}" data-command="{esc(name)}" data-status="{esc(status)}" data-kind="{esc(kind)}"><div><h2>{esc(name)}</h2><span class="badge {esc(status)}">{badge}</span></div><p>{esc(scope)}</p><details><summary>Scope and verification</summary><p><strong>Boundary:</strong> {esc(c["fallback_scope"])}</p>{links_html}</details></article>'

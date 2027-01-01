@@ -1,14 +1,13 @@
 <div class="container">
   <section class="hero check-hero" aria-labelledby="product-heading">
     <div>
-      <p class="eyebrow"><span class="dot"></span>Open source · Linux &amp; macOS · v{{VERSION}}</p>
       <h1 id="product-heading">Run Picard steps <em>in Rust.</em></h1>
       <p class="lead">Speed up duplicate marking, sorting and QC with the flags you already use. Check your results against Picard before you switch.</p>
       <div class="actions">
-        <a class="button" href="#adopt">Try the built-in check <span aria-hidden="true">↓</span></a>
+        <a class="button" href="#adopt">Try the built-in check</a>
         <a class="button secondary" href="{{ROOT}}evaluate/#existing">Compare my files</a>
       </div>
-      <p class="fine">The built-in check needs no Java, GPU or sample data.</p>
+      <p class="fine">Open source for Linux and macOS (v{{VERSION}}). The built-in check needs no Java, GPU or sample data.</p>
     </div>
 
     <div class="specimen" data-specimen>
@@ -31,7 +30,7 @@
       <p class="specimen-detail" role="status" aria-atomic="true">Both tools marked read-b as a duplicate. The offline check also compares the other record fields, tags and metrics.</p>
       <div class="specimen-bottom">
         <span>Built-in fixture · 3 reads</span>
-        <a href="{{ROOT}}assets/example-report.html">Open example report <span aria-hidden="true">↗</span></a>
+        <a href="{{ROOT}}assets/example-report.html">Open example report</a>
       </div>
     </div>
   </section>
@@ -42,59 +41,59 @@
     </div>
     <div class="lookup-control" hidden>
       <label for="command-lookup">Choose a command</label>
-      <div><select id="command-lookup">{{COMMAND_OPTIONS}}</select><a id="lookup-jump" class="button" href="{{ROOT}}commands/#MarkDuplicates">View scope <span aria-hidden="true">→</span></a></div>
+      <div><select id="command-lookup">{{COMMAND_OPTIONS}}</select><a id="lookup-jump" class="button" href="{{ROOT}}commands/#MarkDuplicates">View scope</a></div>
       <p id="lookup-verdict" role="status" aria-atomic="true"></p>
     </div>
   </section>
 
   <section class="section split first-run" id="adopt">
-    <div><p class="eyebrow">01 / Check your installation</p><h2>Start with three reads.</h2>
+    <div><h2>Start with three reads</h2>
       <p>Install in a separate environment so the bundled <code>picard</code> command stays off your usual path. Run native MarkDuplicates and compare its alignment and metrics with saved Picard 3.4.0 results.</p>
       <p>Open <strong>first-check/report.html</strong> in your browser. The report works offline. Use a new directory each time.</p>
-      <a class="text-link" href="{{ROOT}}install/">Docker, Bioconda and source installation →</a>
+      <a class="text-link" href="{{ROOT}}install/">Docker, Bioconda and source installation</a>
     </div>
     <div>{{INSTALL_DEMO}}</div>
   </section>
   <section class="section split check-next">
-    <div><p class="eyebrow">02 / Check your workflow</p><h2>Bring your own outputs.</h2>
+    <div><h2>Bring your own outputs</h2>
       <p>Already have both sets of files? Compare them locally without rerunning the pipeline. Pair the alignments, metrics and any sidecars your next step reads.</p>
       <p>If a check fails, <code>private.json</code> identifies the first difference in each affected output. Keep that file local.</p>
-      <a class="text-link" href="{{ROOT}}evaluate/">Build a comparison command →</a>
+      <a class="text-link" href="{{ROOT}}evaluate/">Build a comparison command</a>
     </div>
     <div>{{EXISTING_FILES}}</div>
   </section>
 </div>
 
 <section class="soft-section" id="competitor-benchmarks"><div class="container section">
-  <div class="section-header"><div><p class="eyebrow">Performance evidence</p><h2>What changed on real inputs?</h2></div>
-    <p>Check the workload, CPU allocation, output rules and tool versions beside each result. <a href="{{ROOT}}compare/">Compare Riker, FastDup and samtools →</a></p></div>
+  <div class="section-header"><div><h2>What changed on real inputs?</h2></div>
+    <p>Check the workload, CPU allocation, output rules and tool versions beside each result. <a href="{{ROOT}}compare/">Compare Riker, FastDup and samtools</a></p></div>
   <figure class="proof-card"><a href="{{ROOT}}evidence/"><picture><source media="(max-width: 700px)" srcset="{{ROOT}}assets/competitor-card-mobile.svg"><img src="{{ROOT}}assets/competitor-card.svg" width="1280" height="640" alt="Measured wall time and memory for MarkDuplicates and whole-genome QC against Picard, Riker, FastDup and samtools. The linked evidence page includes the data tables." loading="lazy" decoding="async"></picture></a>
     <figcaption>Saved single-CPU MarkDuplicates trials, 1000 Genomes HG02675 at 4x coverage and the historical small-fixture suite. <a href="https://github.com/dnncha/turbo-picard/tree/main/benchmarks">Source data ↗</a></figcaption>
   </figure>
   <details class="fixture-details"><summary>Small-fixture results · 32 commands</summary>
     <p>All 32 cases passed their output checks in the saved {{BENCHMARK_DATE}} suite. These are medians of three runs. JVM startup accounts for a large share of short jobs.</p>
     <div class="results">{{SAMPLE_RESULTS}}</div>
-    <a class="text-link" href="{{ROOT}}evidence/">View the methods, logs and limits →</a>
+    <a class="text-link" href="{{ROOT}}evidence/">View the methods, logs and limits</a>
   </details>
 </div></section>
 
 <div class="container">
   <section class="section" id="problems">
-    <div class="section-header"><div><p class="eyebrow">Workflow guides</p><h2>Where is the bottleneck?</h2></div>
+    <div class="section-header"><div><h2>Where is the bottleneck?</h2></div>
       <p>Start with the command that costs the most time, memory or temporary storage in your pipeline.</p></div>
     <div class="guide-list">
-      <a href="{{ROOT}}solutions/markduplicates-memory/"><span>MarkDuplicates</span>Reduce memory use and plan scratch space <span aria-hidden="true">→</span></a>
-      <a href="{{ROOT}}solutions/sequencing-qc/"><span>Sequencing QC</span>Check coverage, metrics and histograms <span aria-hidden="true">→</span></a>
-      <a href="{{ROOT}}solutions/bam-sorting/"><span>SortSam &amp; MergeSamFiles</span>Handle sorting and large merges <span aria-hidden="true">→</span></a>
-      <a href="{{ROOT}}solutions/bam-to-fastq/"><span>SamToFastq</span>Keep pairs and read orientation intact <span aria-hidden="true">→</span></a>
+      <a href="{{ROOT}}solutions/markduplicates-memory/"><span>MarkDuplicates</span>Reduce memory use and plan scratch space</a>
+      <a href="{{ROOT}}solutions/sequencing-qc/"><span>Sequencing QC</span>Check coverage, metrics and histograms</a>
+      <a href="{{ROOT}}solutions/bam-sorting/"><span>SortSam &amp; MergeSamFiles</span>Handle sorting and large merges</a>
+      <a href="{{ROOT}}solutions/bam-to-fastq/"><span>SamToFastq</span>Keep pairs and read orientation intact</a>
     </div>
   </section>
   <section class="section limitations" id="boundaries">
-    <div class="faq"><p class="eyebrow">Current boundaries</p><h2>Before you switch</h2>{{HOME_FAQS}}</div>
+    <div class="faq"><h2>Before you switch</h2>{{HOME_FAQS}}</div>
   </section>
   <div class="wide-cta">
-    <div><p class="eyebrow on-dark">Next step</p><h2>Try one representative file.</h2>
+    <div><h2>Try one representative file</h2>
       <p>Switch only the commands where the evidence supports the change. Keep the report with your workflow review.</p></div>
-    <a class="button" href="{{ROOT}}evaluate/">Compare results →</a>
+    <a class="button" href="{{ROOT}}evaluate/">Compare results</a>
   </div>
 </div>

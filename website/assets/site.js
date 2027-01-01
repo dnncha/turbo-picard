@@ -117,7 +117,7 @@
   function copyKind(button) { return button === scriptCopy ? plan.kind : button.dataset.copyKind || 'command'; }
   function refreshCopy(button) {
     const messages = COPY[copyKind(button)];
-    button.textContent = button.dataset.copying ? messages.pending : messages.label;
+    button.textContent = button.dataset.copying ? messages.pending : button.dataset.feedback || messages.label;
     button.setAttribute('aria-label', button.textContent);
     button.disabled = !!button.dataset.invalid || !!button.dataset.copying || (button === scriptCopy && !['example', 'ready'].includes(plan.state));
   }
@@ -127,6 +127,7 @@
   }
   document.querySelectorAll('[data-copy]').forEach(button => {
     refreshCopy(button);
+    let feedbackTimer;
     button.addEventListener('click', async () => {
       const box = button.closest('.codebox');
       const source = box.querySelector('pre code');
@@ -137,6 +138,8 @@
       const isScript = button === scriptCopy;
       const changed = () => source.textContent !== text || (isScript && revision !== plan.revision);
       let timeout;
+      clearTimeout(feedbackTimer);
+      delete button.dataset.feedback;
       button.dataset.copying = 'true'; button.setAttribute('aria-busy', 'true'); refreshCopy(button);
       status.textContent = messages.pending;
       try {
@@ -146,6 +149,7 @@
           new Promise((_, reject) => {timeout = setTimeout(() => reject(new Error('Clipboard timeout')), 8000);})
         ]);
         status.textContent = changed() ? (isScript ? oldCopyMessage() : 'An earlier command was copied. Copy the current version before running.') : messages.copied;
+        if (!changed()) button.dataset.feedback = 'Copied';
       } catch (_) {
         if (changed()) {
           status.textContent = !isScript ? 'Settings changed while copying. Copy the updated command.' : plan.state === 'ready' ? 'Settings changed during copying. Copy the current script.' :
@@ -160,10 +164,14 @@
             }
           } catch (_) {  }
           status.textContent = selected ? messages.selected : messages.manual;
+          if (selected) button.dataset.feedback = 'Selected';
           if (!selected) source.closest('pre').focus();
         }
       } finally {
         clearTimeout(timeout); delete button.dataset.copying; button.removeAttribute('aria-busy'); refreshCopy(button);
+        if (button.dataset.feedback) {
+          feedbackTimer = setTimeout(() => { delete button.dataset.feedback; refreshCopy(button); }, 1800);
+        }
       }
     });
   });

@@ -94,7 +94,7 @@
 <p>On 19 December 2026, we compared Turbo Picard 0.1.23 with build <code>41c03c11</code> on one Google Colab CPU VM. The input was an uncompressed, already sorted BAM with two million synthetic reads. Streaming the checksum removed the need to hold a full copy in memory.</p>
 {{VERIFY_IO_TABLE}}
 <p>Each result is the median of five warm runs. RSS is peak resident memory, measured per process. The replay used Turbo Picard 0.1.23 as a fixed peer for both builds to isolate the cost of verification. No Java, genome processing or sorting was timed here.</p>
-<p><a href="https://github.com/dnncha/turbo-picard/tree/v{{VERSION}}/benchmarks/verification-io">Inspect all runs and reproduce the test ↗</a> · <a href="{{ROOT}}evaluate/#existing">Compare your own files →</a></p>
+<p><a href="https://github.com/dnncha/turbo-picard/tree/v{{VERSION}}/benchmarks/verification-io">Inspect all runs and reproduce the test ↗</a> · <a href="{{ROOT}}evaluate/#existing">Compare your own files</a></p>
 
 <h2 id="status">What each benchmark record proves</h2>
 <p>Different datasets answer different adoption questions. Use whole-genome and 1-CPU runs to estimate runtime and memory; use the 32-command suite and pinned real inputs to check parity coverage.</p>
@@ -110,7 +110,7 @@
 <tr><th scope="row">Pinned real inputs</th><td>Mitochondrial BAM/CRAM and SNVQ fixtures (12-command release set)</td><td>Automated CI and release-ready parity verification.</td></tr>
 </tbody></table>
 </div>
-<p><a href="https://github.com/dnncha/turbo-picard/blob/main/docs/releases/v{{VERSION}}.md">Read the v{{VERSION}} release notes ↗</a> · <a href="{{ROOT}}compare/">Compare Riker, FastDup &amp; samtools →</a></p>
+<p><a href="https://github.com/dnncha/turbo-picard/blob/main/docs/releases/v{{VERSION}}.md">Read the v{{VERSION}} release notes ↗</a> · <a href="{{ROOT}}compare/">Compare Riker, FastDup &amp; samtools</a></p>
 
 <h2 id="suite">32-command small-fixture suite (32/32 PASS)</h2>
 <p>The saved suite dated <strong>{{BENCHMARK_DATE}}</strong> runs 32 commands against Picard 3.4.0 with 3 repeats each. Because JVM startup dominates tiny inputs, treat the whole-genome and 1-CPU tables above as your sizing guide for larger files and use this suite to track parity and startup overhead.</p>
@@ -160,18 +160,17 @@ bioconda-utils lint recipes config.yml --packages turbo-picard turbo-picard-pica
 
 <div class="evidence-cta">
 <div>
-<p class="eyebrow on-dark">Verify on your own data</p>
-<h2>Run the same comparison on your BAM or CRAM.</h2>
+<h2>Run the same comparison on your BAM or CRAM</h2>
 <p>Generate a local side-by-side script with pinned versions, separate outputs, and native-only enforcement before touching a pipeline.</p>
 </div>
 <div class="evidence-cta-actions">
-<a class="button" href="{{ROOT}}evaluate/">Build comparison script →</a>
+<a class="button" href="{{ROOT}}evaluate/">Build comparison script</a>
 <a class="button secondary-dark" href="{{ROOT}}commands/">Check command support</a>
 </div>
 </div>
 
 <div class="related">
-<a href="{{ROOT}}#adopt">Return to the adoption sequence →</a>
+<a href="{{ROOT}}#adopt">Return to the adoption sequence</a>
 <a href="https://github.com/dnncha/turbo-picard/releases/tag/v{{VERSION}}">Inspect v{{VERSION}} release artifacts and receipts ↗</a>
 <a href="https://github.com/dnncha/turbo-picard/tree/v{{VERSION}}/benchmarks/real-data">Pinned real-data manifests ↗</a>
 </div>
