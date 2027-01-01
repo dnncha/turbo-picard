@@ -118,6 +118,12 @@
 .check-hero>*{min-width:0}
 .check-hero h1{font-size:clamp(52px,5.1vw,70px);letter-spacing:-.059em;max-width:none;line-height:1.04;font-weight:670;text-wrap:balance}
 .check-hero h1 em{display:block;color:#236e49;font-family:Georgia,"Times New Roman",serif;font-weight:400;font-style:italic;letter-spacing:-.055em}
+.specimen-wrap{position:relative;padding-top:46px}
+.specimen-wrap .specimen{padding-top:clamp(46px,4vw,56px)}
+.speed-sticker{position:absolute;top:-42px;right:20px;z-index:2;display:block;width:clamp(124px,11.5vw,148px);transform:rotate(6deg);transition:transform .18s ease,filter .18s ease;filter:drop-shadow(0 8px 16px rgba(10,24,20,.30));border-radius:18px}
+.speed-sticker img{display:block;width:100%;height:auto}
+.speed-sticker:hover{transform:rotate(2deg) scale(1.06);filter:drop-shadow(0 12px 22px rgba(10,24,20,.38))}
+@media(prefers-reduced-motion:reduce){.speed-sticker{transition:none}.speed-sticker:hover{transform:rotate(6deg)}}
 .check-hero .lead{max-width:45ch;line-height:1.58}
 .check-hero .fine{font-size:14px;line-height:1.6;margin:0}
 .check-hero .actions{margin:28px 0 16px}
@@ -204,6 +210,9 @@
 }
 @media(max-width:520px){
   .check-hero h1{font-size:clamp(43px,11.7vw,60px)}
+  .specimen-wrap{padding-top:38px}
+  .specimen-wrap .specimen{padding-top:50px}
+  .speed-sticker{top:-22px;right:12px;width:108px}
   .check-hero .eyebrow{letter-spacing:1.2px;font-size:10px;margin-bottom:18px}
   .check-hero .lead{font-size:17px;margin-bottom:22px}
   .check-hero .actions{margin-top:22px;gap:10px}
