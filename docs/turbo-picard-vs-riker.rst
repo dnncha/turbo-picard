@@ -37,7 +37,7 @@ marks each leader:
      - **21.2 s**
      - **141 MiB**
      - **50.7x vs Picard · 1.48x & 3.5x RAM vs riker**
-     - Not compared*
+     - Not compared\*
    * - 4x CollectWgsMetrics
      - ``riker wgs`` (8T)
      - 31.3 s
@@ -55,7 +55,7 @@ marks each leader:
      - **83.8 s**
      - **1,082 MiB**
      - **#1 speed & RAM · 1.25x faster & 11% less RAM vs riker**
-     - Not compared*
+     - Not compared\*
    * - 4x CollectMultipleMetrics
      - ``riker multi`` (8T)
      - 105.1 s
@@ -87,7 +87,7 @@ marks each leader:
      - 1.0x reference
      - ✓ Reference
 
-*In the 4x duel run, a runner cleanup bug (fixed afterward) removed Turbo Picard
+\*In the 4x duel run, a runner cleanup bug (fixed afterward) removed Turbo Picard
 outputs before grading. All 49 scripts in ``tools/parity_gate.sh`` pass against
 Picard 3.4.0. Direct whole-genome ``CollectWgsMetrics`` parity is verified on
 4x (Picard 3.5.0, i7-8700), 10x (Picard 3.5.0, AMD EPYC), and 30x (Picard
