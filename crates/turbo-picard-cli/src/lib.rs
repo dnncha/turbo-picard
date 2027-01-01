@@ -2668,21 +2668,16 @@ fn clean_cigar_text(cigar: &str, start: u64, target_len: u64) -> Result<Option<S
                     }
                 }
             }
-            'D' | 'N' => {
-                if !reached_clip {
-                    push_text_cigar(&mut cleaned, len, op);
-                }
-            }
-            'P' => {
+            'D' | 'N' | 'P' => {
                 if !reached_clip {
                     push_text_cigar(&mut cleaned, len, op);
                 }
             }
             'H' => {
-                if !reached_clip {
-                    push_text_cigar(&mut cleaned, len, op);
-                } else {
+                if reached_clip {
                     push_text_cigar(&mut trailing_hard, len, op);
+                } else {
+                    push_text_cigar(&mut cleaned, len, op);
                 }
             }
             _ => return Err(format!("malformed CleanSam CIGAR op: {op}")),
@@ -11018,6 +11013,7 @@ fn q20_match_bases_raw(raw_cigar: &[u32], qualities: &[u8]) -> u64 {
     q20
 }
 
+#[derive(Debug)]
 struct AlignmentMismatchInfo {
     count: u64,
     mismatch_cycles: Vec<usize>,
@@ -17294,10 +17290,10 @@ fn clean_sam_record(record: &mut bam::Record, target_lengths: &[u64]) -> Result<
                 }
             }
             Cigar::HardClip(_) => {
-                if !reached_clip {
-                    push_merged_cigar(&mut cleaned, cigar);
-                } else {
+                if reached_clip {
                     push_merged_cigar(&mut trailing_hard, cigar);
+                } else {
+                    push_merged_cigar(&mut cleaned, cigar);
                 }
             }
         }
@@ -19957,7 +19953,9 @@ mod tests {
         record.set_flags(0);
 
         assert_eq!(
-            record_reference_mismatch_bases(&record, b"TTACCTA").expect("reference matches"),
+            record_reference_mismatch_bases(&record, b"TTACCTA")
+                .expect("reference matches")
+                .count,
             1
         );
     }
@@ -20011,7 +20009,9 @@ mod tests {
         record.set_flags(0);
 
         assert_eq!(
-            record_reference_mismatch_bases(&record, b"AACCTA").expect("reference matches"),
+            record_reference_mismatch_bases(&record, b"AACCTA")
+                .expect("reference matches")
+                .count,
             2
         );
     }
