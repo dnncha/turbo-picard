@@ -62,7 +62,7 @@ formal/mate-cache/check-sync.sh
   `finish_spilled_compact`, `compact_pair_key_into`, `decode_compact_pair_key_coords`,
   `zigzag_encode_i64`, `zigzag_decode_i64`, `coordinate_key`, `ReadLocation::is_within`,
   `java_short`
-- Sync commit: `d75b6c8e`
+- Sync commit: `9fe9dc8f`
 - Bounds: 2 template keys, at most 5 records, record sizes `{1, 2, 4}`, cache of 2 records and 3
   bytes, arbitrary distant-eviction subsets and post-eviction Bloom false positives. Deadlock
   checking enabled (`CHECK_DEADLOCK` default TRUE).
