@@ -896,6 +896,67 @@ class MultiAndExternalRefAccuracyTests(unittest.TestCase):
             assert losses_data["losses"][0]["kind"] == "accuracy"
             assert losses_data["losses"][0]["detail"]["flag_disagreements"] == 2
 
+    def test_failed_perf_profile_preserves_trial_outputs_for_accuracy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_dir = root / "work" / "4x" / "wgs"
+            out_dir.mkdir(parents=True)
+            turbo_wgs = out_dir / "turbo.wgs.txt"
+            picard_wgs = out_dir / "picard.wgs.txt"
+            wgs_text = (
+                "## METRICS CLASS\tpicard.analysis.CollectWgsMetrics$WgsMetrics\n"
+                "GENOME_TERRITORY\tMEAN_COVERAGE\n"
+                "1000\t4.0\n\n"
+                "## HISTOGRAM\tjava.lang.Integer\n"
+                "coverage\thigh_quality_coverage_count\n"
+                "0\t100\n"
+            )
+            fake_perf = root / "fake-perf"
+            fake_perf.write_text("#!/bin/sh\nexit 1\n")
+            fake_perf.chmod(0o755)
+            plan = [
+                duel.Trial(
+                    "wgs",
+                    "4x",
+                    duel.TURBO,
+                    "default",
+                    f"cat <<'EOF' > {turbo_wgs}\n{wgs_text}EOF",
+                    {},
+                    {"wgs": str(turbo_wgs)},
+                    1,
+                    False,
+                    "echo 1.0",
+                ),
+                duel.Trial(
+                    "wgs",
+                    "4x",
+                    duel.PICARD,
+                    "reference",
+                    f"cat <<'EOF' > {picard_wgs}\n{wgs_text}EOF",
+                    {},
+                    {"wgs": str(picard_wgs)},
+                    1,
+                    False,
+                    "echo 3.5.0",
+                ),
+            ]
+            results = root / "results.jsonl"
+            duel.run_plan(
+                plan,
+                results,
+                git_sha="deadbeef",
+                threads=2,
+                run_id="20270101T000000Z-p",
+                perf=str(fake_perf),
+                repo=REPO,
+            )
+            rows = [json.loads(line) for line in results.read_text().splitlines()]
+            acc = [row for row in rows if row["kind"] == "accuracy"]
+            assert len(acc) == 1
+            assert acc[0]["tool"] == duel.TURBO
+            assert acc[0]["verdict"] == "exact"
+            assert not any(row["kind"] == "profile" for row in rows)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -559,6 +559,19 @@ def parse_perf_report(text: str, limit: int = 25) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda row: -row["pct"])[:limit]
 
 
+def perf_works(perf: str) -> bool:
+    try:
+        done = subprocess.run(
+            [perf, "record", "-q", "-o", "/dev/null", "--", "true"],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0
+
+
 def profile_trial(trial: Trial, perf: str, out_dir: Path) -> list[dict[str, Any]]:
     data = out_dir / f"{trial.tool}.{trial.variant}.perf.data"
     record = f"{q(perf)} record -F 499 -q -o {q(str(data))} -- bash -o pipefail -c {q(trial.shell)}"
@@ -618,6 +631,7 @@ def run_plan(
 def run_trials(plan: list[Trial], results: Path, *, git_sha: str, threads: int, run_id: str, perf: str | None) -> None:
     host = host_fingerprint()
     versions: dict[str, str] = {}
+    perf_enabled = perf if (perf and perf_works(perf)) else None
     with results.open("a") as sink:
         for trial in plan:
             out_dir = Path(next(iter(trial.outputs.values()))).parent
@@ -657,23 +671,23 @@ def run_trials(plan: list[Trial], results: Path, *, git_sha: str, threads: int, 
                 if m.exit_code != 0:
                     break
             else:
-                if perf and trial.tool == TURBO:
-                    clean_outputs(trial)
-                    hot = profile_trial(trial, perf, out_dir)
-                    profile = {
-                        "schema": SCHEMA,
-                        "kind": "profile",
-                        "run_id": run_id,
-                        "git_sha": git_sha,
-                        "host": host,
-                        "task": trial.task,
-                        "dataset": trial.dataset,
-                        "tool": trial.tool,
-                        "variant": trial.variant,
-                        "hot": hot,
-                    }
-                    sink.write(json.dumps(profile) + "\n")
-                    sink.flush()
+                if perf_enabled and trial.tool == TURBO:
+                    hot = profile_trial(trial, perf_enabled, out_dir)
+                    if hot:
+                        profile = {
+                            "schema": SCHEMA,
+                            "kind": "profile",
+                            "run_id": run_id,
+                            "git_sha": git_sha,
+                            "host": host,
+                            "task": trial.task,
+                            "dataset": trial.dataset,
+                            "tool": trial.tool,
+                            "variant": trial.variant,
+                            "hot": hot,
+                        }
+                        sink.write(json.dumps(profile) + "\n")
+                        sink.flush()
 
 
 def parse_picard_table(path: Path, section: str = "## METRICS CLASS") -> list[dict[str, str]]:
