@@ -17,20 +17,20 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "https://turbo-picard.readthedocs.io/en/latest/"
 REPO = "https://github.com/dnncha/turbo-picard"
-SITE_LASTMOD = "2026-12-19"
+SITE_LASTMOD = "2027-01-01"
 EXCLUDED_SITEMAP_STEMS = frozenset({"picard-alternatives"})
 PAGES = [
     (
         "",
-        "Turbo Picard: Fast Rust Picard Tools (MarkDuplicates & QC)",
-        "Run selected Picard commands in Rust, compare outputs locally and save a verification report. Upstream Picard fallback covers unsupported commands.",
+        "Turbo Picard: Exact Rust Picard Tools (MarkDuplicates & QC)",
+        "Run 35 Picard commands in Rust with 49/49 parity scripts, TLA+/Z3 MarkDuplicates proofs, and GRCh38 WGS wins over Picard and Riker.",
         "Run your Picard task natively.",
         "home",
     ),
     (
         "solutions/markduplicates-memory/",
         "Picard MarkDuplicates Slow or OOM? Rust Fix | Turbo Picard",
-        "Fix Picard and GATK4 MarkDuplicates slow runs, Java heap space, GC overhead, and exit 137 OOM kills with bounded native Rust execution and Picard parity.",
+        "Fix Picard and GATK4 MarkDuplicates slow runs, heap errors, and exit 137 OOM kills with bounded Rust execution, 97x less RAM, and TLA+/Z3 proofs.",
         "Picard MarkDuplicates: fix slow runs and out-of-memory failures",
         "markduplicates",
     ),
@@ -43,8 +43,8 @@ PAGES = [
     ),
     (
         "solutions/sequencing-qc/",
-        "Faster Picard CollectWgsMetrics & QC in Rust | Turbo Picard",
-        "Run Picard CollectWgsMetrics, CollectMultipleMetrics, CollectHsMetrics, and CollectRnaSeqMetrics in Rust: 26x-47x faster with 11x less RAM and parity.",
+        "Faster CollectWgsMetrics & CollectMultipleMetrics in Rust",
+        "Run CollectWgsMetrics and CollectMultipleMetrics in Rust: 18x-50x faster than Picard and faster with less RAM than Riker, with Picard parity.",
         "Faster Picard CollectWgsMetrics and CollectMultipleMetrics",
         "qc",
     ),
@@ -79,15 +79,15 @@ PAGES = [
     (
         "compare/",
         "Picard Alternatives: Turbo Picard, Riker, FastDup & samtools",
-        "Compare Picard alternatives for MarkDuplicates, CollectWgsMetrics, and SortSam: Turbo Picard, Riker, FastDup, samtools, Sambamba, and dupblaster on real WGS.",
+        "Compare Turbo Picard, Picard, Riker, FastDup, samtools, and dupblaster on real GRCh38 WGS speed, peak RAM, CLI drop-in effort, and Picard parity.",
         "Picard alternatives: Turbo Picard, Riker, FastDup, and samtools",
         "compare",
     ),
     (
         "evidence/",
-        "Turbo Picard vs Picard & Riker Benchmarks (30x WGS Parity)",
-        "Reproducible 30x GRCh38 WGS benchmarks for MarkDuplicates and CollectWgsMetrics vs Picard, Riker, FastDup, and samtools, plus the 32-command parity suite.",
-        "Turbo Picard benchmarks: 30x WGS vs Picard, Riker, and FastDup",
+        "Turbo Picard Benchmarks: GRCh38 WGS, Duel & Formal Proofs",
+        "Reproducible GRCh38 WGS benchmarks vs Picard, Riker, FastDup, and samtools, 49/49 Picard parity scripts, TLA+/Z3 proofs, and open duel losses.",
+        "Turbo Picard benchmarks: GRCh38 WGS vs Picard, Riker, and FastDup",
         "evidence",
     ),
 ]
@@ -112,23 +112,23 @@ UTILITIES = frozenset({"AccelerationStatus", "capabilities", "doctor", "explain"
 HOME_FAQS: list[tuple[str, str]] = [
     (
         "Can I replace every Picard command?",
-        "No. This is not a full Picard suite. Some tasks have a limited native implementation. Check the command and its options, then compare representative outputs before changing a workflow.",
+        "No. Turbo Picard is not a full Picard suite. Check the command and its options, then compare representative outputs before changing a workflow.",
     ),
     (
         "Do I need Java or a GPU?",
-        "Native commands, the built-in example and comparisons of existing files run on a CPU without Java. Keep Java and upstream Picard for fallback or to run both programs side by side.",
+        "Native commands, the built-in example, and existing-file comparisons run on CPU without Java. Keep Java and upstream Picard for fallback or side-by-side verification.",
     ),
     (
         "What does a passing comparison mean?",
-        "It means the listed outputs agreed under the checks in that report. For example, alignment checks include ordered records and tags but exclude program header lines. Use --bytewise if every byte matters.",
+        "A passing comparison means the listed outputs agreed under the checks in that report. Alignment checks compare ordered records and tags while skipping program header lines. Add --bytewise when every byte matters.",
     ),
     (
         "What about PDF charts?",
-        "Some commands produce lightweight PDF summaries. Check the metrics text and inspect charts yourself. The PDF check looks only for start and end markers.",
+        "Some commands emit lightweight PDF summaries of reported values. Check the metrics text and inspect charts yourself, because the default PDF check verifies only start and end markers.",
     ),
     (
         "Which reports can I share?",
-        "Keep private.json and stderr local. HTML, Markdown and JUnit omit filenames, paths, command arguments, record values and error messages. Review remaining counts, platform and timing details before sharing.",
+        "Keep private.json and stderr local. HTML, Markdown, and JUnit reports omit paths, command arguments, record values, and error text. Review counts, platform, and timings before sharing.",
     ),
 ]
 
@@ -332,18 +332,22 @@ def render_llms_txt(version: str, matrix: dict[str, Any]) -> bytes:
         "",
         (
             f"> Native Rust implementations of {picard_native_count} Picard {picard_ref} commands "
-            f"plus {utility_count} diagnostic and verification utilities, accepting Picard KEY=VALUE "
-            f"and GATK4 --kebab-case flags in Nextflow, nf-core, WDL, Snakemake, and shell pipelines, "
-            f"with transparent fallback to upstream Picard for the remaining {fallback_count} commands."
+            f"and {utility_count} diagnostic utilities. Accepts Picard KEY=VALUE and GATK4 --kebab-case "
+            f"flags. Delegates the remaining {fallback_count} commands to upstream Picard."
         ),
         "",
-        "## Key capabilities and measured WGS comparisons",
+        "## Verified parity and GRCh38 benchmarks",
         "",
+        "- Parity gate: 49/49 scripts in `tools/parity_gate.sh` pass against Picard 3.4.0.",
+        "- Formal proofs (`formal/run-formal.sh`): `CompactMateCache` TLA+ model (171,735 states, deadlock-free, 3/3 mutants caught) and Z3 SMT proofs (8/8 UNSAT theorems).",
+        "- 4x GRCh38 `CollectMultipleMetrics` (AMD EPYC 7B12, 8 vCPU): 83.8 s / 1,082 MiB vs Riker 105.1 s / 1,215 MiB and Picard 3.5.0 1,570.1 s / 2,078 MiB. Riker differs across 2,245 compared fields.",
+        "- 4x GRCh38 `CollectWgsMetrics` (AMD EPYC 7B12, 8 vCPU): 21.2 s / 141 MiB vs Riker 31.3 s / 490 MiB (differs across 6 fields) and Picard 3.5.0 1,073.1 s / 2,325 MiB (50.7x faster).",
+        "- 10x GRCh38 `CollectWgsMetrics` (AMD EPYC 7B12, 8 vCPU): 44.9 s / 168 MiB (exact Picard parity) vs Riker 57.4 s / 490 MiB (differs) and Picard 1,639.6 s.",
+        "- 30x GRCh38 `CollectWgsMetrics` (Colab): 5 m 08 s / 352 MB vs Picard 3.4.0 2 h 13 m 55 s / 4.0 GB (26x faster, 11x less RAM, exact parity).",
+        "- 30x GRCh38 `MarkDuplicates` (Colab): 59 m 01 s / 355 MB vs Picard 3.4.0 3 h 30 m 07 s / 34.4 GB (3.6x faster, 97x less RAM). Exact cols 1-11 MD5 verified on Host B (43 m 07 s / 354 MB).",
+        "- 4x GRCh38 `MarkDuplicates` (AMD EPYC 7B12, 8 vCPU): 170.3 s / 441 MiB vs FastDup 133.2 s / 2,760 MiB (6.3x less RAM), dupblaster 413.7 s / 9,616 MiB, and samtools 490.6 s / 9,053 MiB.",
+        "- 1-CPU `MarkDuplicates` (`paired-600k`): 1.054 s / 94.1 MiB (exact Picard parity) vs FastDup 1.131 s / 383.8 MiB, samtools 1.982 s / 235.7 MiB, and Picard 5.423 s / 1,052.6 MiB.",
         "- Flagship native commands: `MarkDuplicates`, `SortSam`, `MergeSamFiles`, `SamToFastq`, `FastqToSam`, `FixMateInformation`, `BuildBamIndex`, `CollectWgsMetrics`, `CollectMultipleMetrics`, `CollectHsMetrics`, `CollectRnaSeqMetrics`, `CollectSamErrorMetrics`, `SortVcf`, `MergeVcfs`, `GatherVcfs`, `LiftoverVcf`.",
-        "- 30x GRCh38 WGS `CollectWgsMetrics` vs Picard 3.4.0 (Colab): 5 m 08 s / 352 MB vs 2 h 13 m 55 s / 4.0 GB (26x faster, 11x less RAM, exact metric parity); direct CRAM reading in 4 m 53 s / 689 MB.",
-        "- 30x GRCh38 WGS `MarkDuplicates` vs Picard 3.4.0 (Colab): 59 m 01 s / 355 MB vs 3 h 30 m 07 s / 34.4 GB on Host A (3.6x faster, 97x less RAM); exact cols 1-11 MD5 parity verified on Host B (43 m 07 s / 354 MB).",
-        "- 4x GRCh38 WGS `CollectWgsMetrics` vs Riker 0.5.0 & Picard 3.5.0 (6 threads): 21.8-22.6 s / 125 MB vs Riker 29.7 s / 504 MB (1.3x faster, 4.0x less RAM; exact Picard parity) and Picard 1,033.8 s / 1,468 MB.",
-        "- 1-CPU `MarkDuplicates` (`paired-600k`) vs FastDup & samtools: 1.054 s / 94.1 MiB vs FastDup 1.131 s / 383.8 MiB (4.1x less RAM), `samtools markdup` pipeline 1.982 s / 235.7 MiB (1.88x faster), and Picard 3.4.0 5.423 s / 1,052.6 MiB (5.15x faster, 11.2x less RAM; exact Picard parity).",
         "",
         "## Guides and landing pages",
         "",

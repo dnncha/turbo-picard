@@ -72,7 +72,7 @@ class HeadlineTests(unittest.TestCase):
                 "fastdup": result(1.2, False),
             }
         )
-        assert title == "The fastest MarkDuplicates we've measured."
+        assert title == "The fastest 1-CPU MarkDuplicates we've measured."
         assert "only one with Picard-identical output" in qualifier
 
     def test_overall_fastest_does_not_claim_sole_parity_when_a_rival_matches(self) -> None:

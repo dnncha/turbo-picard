@@ -63,7 +63,7 @@ html_sidebars = {
     ]
 }
 
-SITE_LASTMOD = "2026-12-03"
+SITE_LASTMOD = "2027-01-01"
 
 CANONICAL_OVERRIDES: dict[str, str] = {
     "picard-alternatives": "https://turbo-picard.readthedocs.io/en/latest/compare/",
@@ -108,7 +108,7 @@ PAGE_DESCRIPTIONS: dict[str, str] = {
     "quickstart": "Install Turbo Picard with pip and run your first Picard-compatible command, such as MarkDuplicates, in a few minutes.",
     "real-data-evaluation": "Real-data evaluation protocol: run Turbo Picard and Picard on your own BAM or CRAM and compare outputs, runtime and memory.",
     "troubleshooting": "Troubleshoot Turbo Picard: output differences, fallback surprises, the picard shim on PATH, CRAM references and temporary disk space.",
-    "turbo-picard-vs-riker": "Turbo Picard vs riker for Picard-style sequencing QC: command overlap, output formats, speed evidence and which fits your workflow.",
+    "turbo-picard-vs-riker": "Turbo Picard vs Riker on real GRCh38 WGS CollectWgsMetrics and CollectMultipleMetrics: speed, peak RAM, and Picard metric parity.",
     "use-cases": "Where Turbo Picard fits in WDL, Cromwell, Nextflow, nf-core, and Snakemake workflows across MarkDuplicates, SortSam, SamToFastq, and QC.",
 }
 

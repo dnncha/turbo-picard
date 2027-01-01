@@ -1,27 +1,32 @@
 # Turbo Picard 0.1.25
 
-> Native Rust implementations of 35 Picard 3.4.0 commands plus 7 diagnostic and verification utilities, accepting Picard KEY=VALUE and GATK4 --kebab-case flags in Nextflow, nf-core, WDL, Snakemake, and shell pipelines, with transparent fallback to upstream Picard for the remaining 86 commands.
+> Native Rust implementations of 35 Picard 3.4.0 commands and 7 diagnostic utilities. Accepts Picard KEY=VALUE and GATK4 --kebab-case flags. Delegates the remaining 86 commands to upstream Picard.
 
-## Key capabilities and measured WGS comparisons
+## Verified parity and GRCh38 benchmarks
 
+- Parity gate: 49/49 scripts in `tools/parity_gate.sh` pass against Picard 3.4.0.
+- Formal proofs (`formal/run-formal.sh`): `CompactMateCache` TLA+ model (171,735 states, deadlock-free, 3/3 mutants caught) and Z3 SMT proofs (8/8 UNSAT theorems).
+- 4x GRCh38 `CollectMultipleMetrics` (AMD EPYC 7B12, 8 vCPU): 83.8 s / 1,082 MiB vs Riker 105.1 s / 1,215 MiB and Picard 3.5.0 1,570.1 s / 2,078 MiB. Riker differs across 2,245 compared fields.
+- 4x GRCh38 `CollectWgsMetrics` (AMD EPYC 7B12, 8 vCPU): 21.2 s / 141 MiB vs Riker 31.3 s / 490 MiB (differs across 6 fields) and Picard 3.5.0 1,073.1 s / 2,325 MiB (50.7x faster).
+- 10x GRCh38 `CollectWgsMetrics` (AMD EPYC 7B12, 8 vCPU): 44.9 s / 168 MiB (exact Picard parity) vs Riker 57.4 s / 490 MiB (differs) and Picard 1,639.6 s.
+- 30x GRCh38 `CollectWgsMetrics` (Colab): 5 m 08 s / 352 MB vs Picard 3.4.0 2 h 13 m 55 s / 4.0 GB (26x faster, 11x less RAM, exact parity).
+- 30x GRCh38 `MarkDuplicates` (Colab): 59 m 01 s / 355 MB vs Picard 3.4.0 3 h 30 m 07 s / 34.4 GB (3.6x faster, 97x less RAM). Exact cols 1-11 MD5 verified on Host B (43 m 07 s / 354 MB).
+- 4x GRCh38 `MarkDuplicates` (AMD EPYC 7B12, 8 vCPU): 170.3 s / 441 MiB vs FastDup 133.2 s / 2,760 MiB (6.3x less RAM), dupblaster 413.7 s / 9,616 MiB, and samtools 490.6 s / 9,053 MiB.
+- 1-CPU `MarkDuplicates` (`paired-600k`): 1.054 s / 94.1 MiB (exact Picard parity) vs FastDup 1.131 s / 383.8 MiB, samtools 1.982 s / 235.7 MiB, and Picard 5.423 s / 1,052.6 MiB.
 - Flagship native commands: `MarkDuplicates`, `SortSam`, `MergeSamFiles`, `SamToFastq`, `FastqToSam`, `FixMateInformation`, `BuildBamIndex`, `CollectWgsMetrics`, `CollectMultipleMetrics`, `CollectHsMetrics`, `CollectRnaSeqMetrics`, `CollectSamErrorMetrics`, `SortVcf`, `MergeVcfs`, `GatherVcfs`, `LiftoverVcf`.
-- 30x GRCh38 WGS `CollectWgsMetrics` vs Picard 3.4.0 (Colab): 5 m 08 s / 352 MB vs 2 h 13 m 55 s / 4.0 GB (26x faster, 11x less RAM, exact metric parity); direct CRAM reading in 4 m 53 s / 689 MB.
-- 30x GRCh38 WGS `MarkDuplicates` vs Picard 3.4.0 (Colab): 59 m 01 s / 355 MB vs 3 h 30 m 07 s / 34.4 GB on Host A (3.6x faster, 97x less RAM); exact cols 1-11 MD5 parity verified on Host B (43 m 07 s / 354 MB).
-- 4x GRCh38 WGS `CollectWgsMetrics` vs Riker 0.5.0 & Picard 3.5.0 (6 threads): 21.8-22.6 s / 125 MB vs Riker 29.7 s / 504 MB (1.3x faster, 4.0x less RAM; exact Picard parity) and Picard 1,033.8 s / 1,468 MB.
-- 1-CPU `MarkDuplicates` (`paired-600k`) vs FastDup & samtools: 1.054 s / 94.1 MiB vs FastDup 1.131 s / 383.8 MiB (4.1x less RAM), `samtools markdup` pipeline 1.982 s / 235.7 MiB (1.88x faster), and Picard 3.4.0 5.423 s / 1,052.6 MiB (5.15x faster, 11.2x less RAM; exact Picard parity).
 
 ## Guides and landing pages
 
-- [Run your Picard task natively.](https://turbo-picard.readthedocs.io/en/latest/): Run selected Picard commands in Rust, compare outputs locally and save a verification report. Upstream Picard fallback covers unsupported commands.
-- [Picard MarkDuplicates: fix slow runs and out-of-memory failures](https://turbo-picard.readthedocs.io/en/latest/solutions/markduplicates-memory/): Fix Picard and GATK4 MarkDuplicates slow runs, Java heap space, GC overhead, and exit 137 OOM kills with bounded native Rust execution and Picard parity.
+- [Run your Picard task natively.](https://turbo-picard.readthedocs.io/en/latest/): Run 35 Picard commands in Rust with 49/49 parity scripts, TLA+/Z3 MarkDuplicates proofs, and GRCh38 WGS wins over Picard and Riker.
+- [Picard MarkDuplicates: fix slow runs and out-of-memory failures](https://turbo-picard.readthedocs.io/en/latest/solutions/markduplicates-memory/): Fix Picard and GATK4 MarkDuplicates slow runs, heap errors, and exit 137 OOM kills with bounded Rust execution, 97x less RAM, and TLA+/Z3 proofs.
 - [Picard SamToFastq in Rust: fast BAM and CRAM to FASTQ](https://turbo-picard.readthedocs.io/en/latest/solutions/bam-to-fastq/): Convert coordinate- or queryname-sorted BAM and CRAM to paired gzip FASTQ with Picard SamToFastq flags, bounded TMP_DIR staging, and exact read orientation.
-- [Faster Picard CollectWgsMetrics and CollectMultipleMetrics](https://turbo-picard.readthedocs.io/en/latest/solutions/sequencing-qc/): Run Picard CollectWgsMetrics, CollectMultipleMetrics, CollectHsMetrics, and CollectRnaSeqMetrics in Rust: 26x-47x faster with 11x less RAM and parity.
+- [Faster Picard CollectWgsMetrics and CollectMultipleMetrics](https://turbo-picard.readthedocs.io/en/latest/solutions/sequencing-qc/): Run CollectWgsMetrics and CollectMultipleMetrics in Rust: 18x-50x faster than Picard and faster with less RAM than Riker, with Picard parity.
 - [Picard SortSam and MergeSamFiles in Rust: bounded BAM sorting](https://turbo-picard.readthedocs.io/en/latest/solutions/bam-sorting/): Speed up Picard SortSam and MergeSamFiles with parallel Rust external sorting and k-way merges: 4.3x-6.6x faster with bounded scratch disk and Picard parity.
 - [Which Picard commands run in Rust?](https://turbo-picard.readthedocs.io/en/latest/commands/): Search 121 Picard commands and seven Turbo Picard utilities. Check native Rust coverage, option limits and which tasks require upstream Picard.
 - [Compare your results with Picard](https://turbo-picard.readthedocs.io/en/latest/evaluate/): Compare existing files or run Turbo Picard and Picard side by side. Find the first difference and export an offline report or a JUnit result for CI.
 - [Install Turbo Picard on Linux and macOS (PyPI, Docker, Bioconda)](https://turbo-picard.readthedocs.io/en/latest/install/): Install Turbo Picard on Linux (x86_64, ARM64) or macOS via PyPI wheels, Docker (GHCR), or Bioconda without shadowing upstream Picard in your pipeline.
-- [Picard alternatives: Turbo Picard, Riker, FastDup, and samtools](https://turbo-picard.readthedocs.io/en/latest/compare/): Compare Picard alternatives for MarkDuplicates, CollectWgsMetrics, and SortSam: Turbo Picard, Riker, FastDup, samtools, Sambamba, and dupblaster on real WGS.
-- [Turbo Picard benchmarks: 30x WGS vs Picard, Riker, and FastDup](https://turbo-picard.readthedocs.io/en/latest/evidence/): Reproducible 30x GRCh38 WGS benchmarks for MarkDuplicates and CollectWgsMetrics vs Picard, Riker, FastDup, and samtools, plus the 32-command parity suite.
+- [Picard alternatives: Turbo Picard, Riker, FastDup, and samtools](https://turbo-picard.readthedocs.io/en/latest/compare/): Compare Turbo Picard, Picard, Riker, FastDup, samtools, and dupblaster on real GRCh38 WGS speed, peak RAM, CLI drop-in effort, and Picard parity.
+- [Turbo Picard benchmarks: GRCh38 WGS vs Picard, Riker, and FastDup](https://turbo-picard.readthedocs.io/en/latest/evidence/): Reproducible GRCh38 WGS benchmarks vs Picard, Riker, FastDup, and samtools, 49/49 Picard parity scripts, TLA+/Z3 proofs, and open duel losses.
 
 ## Core documentation
 

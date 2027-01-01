@@ -2,20 +2,23 @@ Turbo Picard
 ============
 
 Native Rust implementations of **35 Picard commands** and 7 Turbo Picard utilities with familiar CLI names,
-``KEY=VALUE`` options, and Picard-checked outputs—plus transparent upstream
-Picard fallback for the remaining 86 commands.
+``KEY=VALUE`` or GATK4 flags, and Picard-checked outputs. All 49 scripts in
+``tools/parity_gate.sh`` pass against Picard 3.4.0, and the remaining 86
+commands delegate transparently to upstream Picard.
 
 .. code-block:: bash
 
    turbo-picard MarkDuplicates I=input.bam O=marked.bam M=metrics.txt
 
-Measured comparisons show **~46x faster and 11.7x less RAM than Picard 3.5.0**
-(and **1.3x faster with 4.0x less RAM than Riker 0.5.0**) on 4x GRCh38 whole-genome
-``CollectWgsMetrics``, and **5.15x–19.0x faster with 11x–76x less RAM than
-Picard 3.4.0** on matched 1-CPU ``MarkDuplicates`` runs (faster and ~4x less RAM
-than FastDup, and 1.88x faster than a ``samtools markdup`` pipeline). Start with
-one slow command, verify outputs on a representative input, and switch only when
-required outputs agree.
+On 1000 Genomes GRCh38 WGS (AMD EPYC 8 vCPU), Turbo Picard runs
+``CollectWgsMetrics`` in **21.2 s / 141 MiB** (**50.7x faster than Picard
+3.5.0**, **1.48x faster and 3.5x less RAM than Riker**) and beats ``riker multi``
+on both speed and RAM for 6-program ``CollectMultipleMetrics`` (**83.8 s / 1,082
+MiB** vs **105.1 s / 1,215 MiB**, where ``riker multi`` differs from Picard
+across 2,245 fields). On 30x GRCh38 ``MarkDuplicates``, Turbo Picard uses **97x
+less RAM than Picard 3.4.0** (354 MB vs 34.4 GB) backed by TLA+ and Z3 formal
+proofs. Start with one slow command, verify outputs on a representative input,
+and switch only when required outputs agree.
 
 The saved small-fixture benchmark suite also records ``32/32`` parity-checked
 command runs with a ``22.88x`` floor speedup, ``84.52x`` geometric mean

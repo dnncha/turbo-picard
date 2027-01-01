@@ -137,8 +137,8 @@ def headline(results: dict[str, dict[str, Any]]) -> tuple[str, str]:
     if all(turbo < r["median_wall_seconds"] for t, r in results.items() if t != TURBO):
         rivals = [r for t, r in results.items() if t not in {TURBO, REFERENCE}]
         if rivals and not any(r.get("full_parity") for r in rivals):
-            return "The fastest MarkDuplicates we've measured.", "And the only one with Picard-identical output."
-        return "The fastest MarkDuplicates we've measured.", "Output identical to Picard."
+            return "The fastest 1-CPU MarkDuplicates we've measured.", "And the only one with Picard-identical output."
+        return "The fastest 1-CPU MarkDuplicates we've measured.", "Output identical to Picard."
     exact = [t for t, r in results.items() if t != TURBO and r.get("full_parity")]
     if all(turbo < results[t]["median_wall_seconds"] for t in exact):
         return "The fastest Picard-identical MarkDuplicates.", "Faster tools here change the output."
@@ -562,11 +562,11 @@ def card_content() -> dict[str, Any]:
     )
 
     version = landscape["executables"][TURBO]["version"].strip().removeprefix("turbo-picard ")
-    native_count = sum(
-        1
-        for status in re.findall(r"(?m)^\s+status:\s*(\S+)\s*$", MATRIX_PATH.read_text(encoding="utf-8"))
-        if status != "fallback-only"
-    )
+    utilities = {"AccelerationStatus", "capabilities", "doctor", "explain", "mcp", "trial", "verify"}
+    matrix_text = MATRIX_PATH.read_text(encoding="utf-8")
+    native_entries = re.findall(r"(?m)^  - name:\s*(\S+)\n(?:[^\n]*\n)*?\s+status:\s*(\S+)\s*$", matrix_text)
+    picard_native_count = sum(1 for name, status in native_entries if status != "fallback-only" and name not in utilities)
+    utility_count = sum(1 for name, status in native_entries if status != "fallback-only" and name in utilities)
     footer = (
         f"MarkDuplicates ({CASE_LABELS[case]}, 1 CPU, {measured}, {version} {source_label(landscape['candidate_source'])}). "
         f"WGS: 1000G HG02675 4x GRCh38 (6T, 2026-11-13). Suite: {suite['date']}. Evidence: github.com/dnncha/turbo-picard/tree/main/benchmarks"
@@ -586,7 +586,7 @@ def card_content() -> dict[str, Any]:
     return {
         "title": title,
         "qualifier": qualifier,
-        "subtitle": f"{qualifier} Native Rust across {native_count} commands; zero JVM.",
+        "subtitle": f"{qualifier} {picard_native_count} Picard commands + {utility_count} utilities in Rust; zero JVM.",
         "desc": desc,
         "primary": primary,
         "names": names,
