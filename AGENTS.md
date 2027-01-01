@@ -4,6 +4,10 @@ Turbo Picard implements selected Picard-style genomics commands in Rust.
 Its value is native execution with a familiar workflow contract, not an
 unqualified promise to replace the entire upstream suite.
 
+Before making tradeoff decisions or proposing new optimizations, read
+`PRINCIPLES.md` and `GOALS.md`, and record falsifiable `/empirical-research`
+verdicts in `docs/research/`.
+
 ## Find the right boundary
 
 - `crates/turbo-picard-core`: argument parsing, I/O policy and external sorting.
